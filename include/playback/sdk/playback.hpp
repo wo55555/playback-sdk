@@ -429,9 +429,30 @@ private:
 // Primary serialization hook: specialize Codec<T> with:
 //   static void write(playback::sdk::Writer&, T const&);
 //   static bool read(playback::sdk::Reader&, T&);
+//     only records whose version equals the channel's version are decoded; others are dropped.
+//   or static bool read(playback::sdk::Reader&, T&, uint32_t recordedVersion);
+//     called for every record so older layouts can be migrated; return false to reject a version.
+// If both reads exist, the versioned one is used. Writes always use the channel's version.
 // Alternatively, pass encode/decode callables directly to Channel's constructor.
 template <class T>
 struct Codec;
+
+namespace detail {
+
+template <class T>
+concept CodecWrite = requires(Writer& w, T const& v) { Codec<T>::write(w, v); };
+
+template <class T>
+concept CodecRead = requires(Reader& r, T& v) {
+    { Codec<T>::read(r, v) } -> std::convertible_to<bool>;
+};
+
+template <class T>
+concept CodecVersionedRead = requires(Reader& r, T& v, uint32_t recordedVersion) {
+    { Codec<T>::read(r, v, recordedVersion) } -> std::convertible_to<bool>;
+};
+
+} // namespace detail
 
 template <class T>
 struct Record {
@@ -439,6 +460,7 @@ struct Record {
     int64_t actor = 0;
     bool catchUp = false;
     T value{};
+    uint32_t version = 0; // channelVersion the record was written with
 };
 
 enum class ChannelStatus : uint8_t {
@@ -457,24 +479,32 @@ public:
     using Status = ChannelStatus;
     using EncodeFn = std::function<void(Writer&, T const&)>;
     using DecodeFn = std::function<bool(Reader&, T&)>;
+    using VersionedDecodeFn = std::function<bool(Reader&, T&, uint32_t)>;
     using RecordCallback = std::function<void(Record<T> const&)>;
     using ResetCallback = std::function<void()>;
 
     Channel(std::string name, uint32_t version)
-        requires requires(Writer& w, Reader& r, T const& cv, T& v) {
-            { Codec<T>::write(w, cv) };
-            { Codec<T>::read(r, v) } -> std::convertible_to<bool>;
-        }
+        requires detail::CodecWrite<T> && (detail::CodecRead<T> || detail::CodecVersionedRead<T>)
         : name_(std::move(name))
         , version_(version)
         , encode_([](Writer& w, T const& v) { Codec<T>::write(w, v); })
-        , decode_([](Reader& r, T& out) { return static_cast<bool>(Codec<T>::read(r, out)); }) {}
+        , decode_(codecDecode())
+        , versionedDecode_(detail::CodecVersionedRead<T>) {}
 
+    // decode only sees records written with exactly this channel's version.
     Channel(std::string name, uint32_t version, EncodeFn encode, DecodeFn decode)
         : name_(std::move(name))
         , version_(version)
         , encode_(std::move(encode))
-        , decode_(std::move(decode)) {}
+        , decode_(adaptDecode(std::move(decode))) {}
+
+    // decode sees every record with its recorded version; return false to reject it.
+    Channel(std::string name, uint32_t version, EncodeFn encode, VersionedDecodeFn decode)
+        : name_(std::move(name))
+        , version_(version)
+        , encode_(std::move(encode))
+        , decode_(std::move(decode))
+        , versionedDecode_(true) {}
 
     ~Channel() noexcept {
         reset();
@@ -639,6 +669,23 @@ public:
     uint64_t decodeErrors() const noexcept { return decodeErrors_; }
 
 private:
+    static VersionedDecodeFn codecDecode() {
+        if constexpr (detail::CodecVersionedRead<T>) {
+            return [](Reader& r, T& out, uint32_t recordedVersion) {
+                return static_cast<bool>(Codec<T>::read(r, out, recordedVersion));
+            };
+        } else {
+            return [](Reader& r, T& out, uint32_t) { return static_cast<bool>(Codec<T>::read(r, out)); };
+        }
+    }
+
+    static VersionedDecodeFn adaptDecode(DecodeFn decode) {
+        if (!decode) {
+            return {};
+        }
+        return [fn = std::move(decode)](Reader& r, T& out, uint32_t) { return fn(r, out); };
+    }
+
     static void recordTrampoline(void* userData, PlaybackModDataRecord const* raw) noexcept {
         if (!userData) {
             return;
@@ -664,8 +711,9 @@ private:
     }
 
     void handleRecord(PlaybackModDataRecord const* raw) {
-        if (!raw || raw->structSize < sizeof(PlaybackModDataRecord) || raw->channelVersion != version_
-            || (raw->size > 0 && !raw->data) || !decode_) {
+        if (!raw || raw->structSize < sizeof(PlaybackModDataRecord)
+            || (!versionedDecode_ && raw->channelVersion != version_) || (raw->size > 0 && !raw->data)
+            || !decode_) {
             ++decodeErrors_;
             return;
         }
@@ -673,7 +721,7 @@ private:
         // raw->data is only valid for the duration of this C callback; decode copies into T.
         Reader reader(raw->data, raw->size);
         T value{};
-        if (!decode_(reader, value) || !reader.done()) {
+        if (!decode_(reader, value, raw->channelVersion) || !reader.done()) {
             ++decodeErrors_;
             return;
         }
@@ -683,6 +731,7 @@ private:
             raw->actorRuntimeId,
             (raw->flags & PLAYBACK_MOD_DATA_FLAG_CATCH_UP) != 0,
             std::move(value),
+            raw->channelVersion,
         };
 
         Record<T> const* delivered = &rec;
@@ -714,7 +763,8 @@ private:
     std::string name_;
     uint32_t version_ = 0;
     EncodeFn encode_;
-    DecodeFn decode_;
+    VersionedDecodeFn decode_;
+    bool versionedDecode_ = false;
     RecordCallback onRecord_;
     ResetCallback onReset_;
 

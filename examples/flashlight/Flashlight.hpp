@@ -26,6 +26,7 @@ struct Codec<example::FlashlightState> {
         w.putF32(v.intensity);
     }
 
+    // After a layout change, bump the channel version and use read(Reader&, T&, uint32_t) to keep old replays.
     static bool read(Reader& r, example::FlashlightState& out) {
         out.on = r.getBool();
         out.intensity = r.getF32();

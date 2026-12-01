@@ -127,7 +127,7 @@ bool playback_compat_write(
 Appends one record to the current recorded tick. A write made during client tick `N` before Playback's end-of-tick flush gets tick `N`; writes from render frames after that flush get tick `N + 1`.
 
 - `channel`: Non-zero handle returned by `playback_compat_register_channel`.
-- `actorRuntimeId`: Live runtime ID of the actor this record belongs to, or `0` for global data. Writes using the live local player's runtime ID are rewritten to `recordedPlayerRuntimeId` on replay; other actor IDs are stored and delivered unchanged.
+- `actorRuntimeId`: Live runtime ID of the actor this record belongs to, or `0` for global data. Only writes using the live local player's runtime ID are rewritten to `recordedPlayerRuntimeId` on replay; non-player actors keep their original runtime IDs (including across snapshot reloads) unless the server re-spawned the entity with a new runtime ID. IDs stored inside `data` are never rewritten; store `ActorUniqueID` when referencing other entities inside a payload, and never put the local player's runtime ID in `data`.
 - `data`: Pointer to `size` bytes of opaque payload. May be `NULL` only when `size == 0`.
 - `size`: Payload length in bytes. Must not exceed `PLAYBACK_MOD_DATA_MAX_RECORD_SIZE` (16384).
 - Returns `false` when nothing is recording, recording is paused, `channel` is unknown, `data` is `NULL` with `size > 0`, `size` exceeds 16384 bytes, or 4096 records are already pending for the current tick.
@@ -154,7 +154,7 @@ Delivery and reset rules:
 | `structSize` | `uint32_t` | Size in bytes of the struct provided by Playback. |
 | `flags` | `uint32_t` | Bitmask. `PLAYBACK_MOD_DATA_FLAG_CATCH_UP` (`0x1u`) is set for ticks `< target` during seek catch-up; skip one-shot effects such as sounds. |
 | `tick` | `int64_t` | Recorded tick of this record. State recorded at tick `N` applies from `N`. |
-| `actorRuntimeId` | `int64_t` | Runtime ID in the replay level. Writes for the live local player carry `recordedPlayerRuntimeId`; other actor IDs are unchanged. |
+| `actorRuntimeId` | `int64_t` | Runtime ID in the replay level. Writes for the live local player carry `recordedPlayerRuntimeId`. Non-player actors keep their original runtime IDs (including after snapshot reloads) unless the server re-spawned them with a new runtime ID. Payload bytes are never rewritten. |
 | `channelVersion` | `uint32_t` | Format version passed to `playback_compat_register_channel` when the record was written. |
 | `size` | `uint32_t` | Payload length in bytes. |
 | `data` | `uint8_t const*` | Payload bytes (`NULL` if `size == 0`). |

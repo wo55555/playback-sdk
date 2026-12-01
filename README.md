@@ -26,6 +26,8 @@ target("my-mod")
     add_packages("playback-sdk")
 ```
 
+In your LeviLamina `manifest.json`, list Playback under `"optionalDependencies": [{ "name": "playback" }]` so Playback loads before your mod when installed.
+
 ### Copy headers
 
 Copy the `include/` directory from `https://github.com/wo55555/playback-sdk` into your project and add it to your include path.

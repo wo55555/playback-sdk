@@ -82,6 +82,59 @@ struct playback::sdk::Codec<SamplePayload> {
 
 namespace {
 
+// v1 layout: i16 count. v2 layout: i32 count, f32 scale.
+struct MigratedPayload {
+    int32_t count = 0;
+    float scale = 1.0f;
+};
+
+struct BothReadsPayload {
+    int32_t via = 0;
+};
+
+} // namespace
+
+template <>
+struct playback::sdk::Codec<MigratedPayload> {
+    static void write(Writer& w, MigratedPayload const& v) {
+        w.putI32(v.count);
+        w.putF32(v.scale);
+    }
+
+    static bool read(Reader& r, MigratedPayload& out, uint32_t recordedVersion) {
+        if (recordedVersion == 1) {
+            out.count = r.getI16();
+            out.scale = 1.0f;
+            return r.ok();
+        }
+        if (recordedVersion == 2) {
+            out.count = r.getI32();
+            out.scale = r.getF32();
+            return r.ok();
+        }
+        return false;
+    }
+};
+
+template <>
+struct playback::sdk::Codec<BothReadsPayload> {
+    static void write(Writer& w, BothReadsPayload const&) { w.putU8(0); }
+
+    static bool read(Reader& r, BothReadsPayload& out) {
+        r.getU8();
+        out.via = 2;
+        return r.ok();
+    }
+
+    static bool read(Reader& r, BothReadsPayload& out, uint32_t) {
+        r.getU8();
+        out.via = 3;
+        return r.ok();
+    }
+};
+
+namespace {
+
 using namespace playback::sdk;
 using playback::sdk::testing::FakePlayback;
 
@@ -652,6 +705,105 @@ void testErrorsDestructorAndExceptionSafety() {
     CHECK(!throwingDecoder.hasRecords(1));
 }
 
+std::vector<uint8_t> migratedV1Bytes(int16_t count) {
+    Writer w;
+    w.putI16(count);
+    return w.take();
+}
+
+std::vector<uint8_t> migratedV2Bytes(int32_t count, float scale) {
+    Writer w;
+    w.putI32(count);
+    w.putF32(scale);
+    return w.take();
+}
+
+void testVersionedDecode() {
+    static_assert(detail::CodecVersionedRead<MigratedPayload> && !detail::CodecRead<MigratedPayload>);
+    static_assert(detail::CodecRead<SamplePayload> && !detail::CodecVersionedRead<SamplePayload>);
+    static_assert(detail::CodecRead<BothReadsPayload> && detail::CodecVersionedRead<BothReadsPayload>);
+
+    FakePlayback fake;
+
+    {
+        Channel<MigratedPayload> ch("test:migrate", 2);
+        CHECK(ch.ensureRegistered());
+        CHECK(fake.deliver("test:migrate", 1, 5, 1u, migratedV1Bytes(11)));
+        CHECK(fake.deliver("test:migrate", 2, 5, 2u, migratedV2Bytes(22, 0.5f)));
+        CHECK(fake.deliver("test:migrate", 3, 5, 3u, migratedV2Bytes(33, 0.25f)));
+        CHECK(ch.decodeErrors() == 1u);
+
+        auto const r1 = ch.latest(5, 1);
+        CHECK(r1 && r1->value.count == 11 && r1->value.scale == 1.0f && r1->version == 1u);
+        auto const r2 = ch.latest(5, 2);
+        CHECK(r2 && r2->value.count == 22 && r2->value.scale == 0.5f && r2->version == 2u);
+        auto const r3 = ch.latest(5, 3);
+        CHECK(r3 && r3->tick == 2);
+
+        fake.setRecording(true);
+        fake.setCurrentTick(4);
+        CHECK(ch.write(5, MigratedPayload{7, 2.0f}));
+        CHECK(fake.writes().size() == 1 && fake.writes()[0].channelVersion == 2u);
+        fake.setRecording(false);
+        fake.clearWrites();
+    }
+
+    {
+        Channel<SamplePayload> strict("test:strict", 2);
+        CHECK(strict.ensureRegistered());
+        Writer w;
+        Codec<SamplePayload>::write(w, SamplePayload{true, 9, 0.5f, "v", {}});
+        CHECK(fake.deliver("test:strict", 1, 5, 1u, w.data()));
+        CHECK(strict.decodeErrors() == 1u);
+        CHECK(!strict.hasRecords(5));
+        CHECK(fake.deliver("test:strict", 2, 5, 2u, w.data()));
+        auto const rec = strict.latest(5, 2);
+        CHECK(rec && rec->value.count == 9 && rec->version == 2u);
+    }
+
+    {
+        Channel<BothReadsPayload> both("test:both", 1);
+        CHECK(both.ensureRegistered());
+        uint8_t const zero[1]{};
+        CHECK(fake.deliver("test:both", 1, 5, 4u, std::span<uint8_t const>(zero, 1)));
+        auto const rec = both.latest(5, 1);
+        CHECK(rec && rec->value.via == 3 && rec->version == 4u);
+    }
+
+    {
+        auto encode = [](Writer& w, MigratedPayload const& v) { Codec<MigratedPayload>::write(w, v); };
+        auto plainDecode = [](Reader& r, MigratedPayload& out) {
+            out.count = r.getI32();
+            out.scale = r.getF32();
+            return r.ok();
+        };
+        auto versionedDecode = [](Reader& r, MigratedPayload& out, uint32_t recordedVersion) {
+            return Codec<MigratedPayload>::read(r, out, recordedVersion);
+        };
+        using Ch = Channel<MigratedPayload>;
+        static_assert(std::is_constructible_v<Ch, std::string, uint32_t, Ch::EncodeFn, decltype(plainDecode)>);
+        static_assert(std::is_constructible_v<Ch, std::string, uint32_t, Ch::EncodeFn, decltype(versionedDecode)>);
+
+        Ch plain("test:plain_callable", 2, encode, plainDecode);
+        Ch versioned("test:versioned_callable", 2, encode, versionedDecode);
+        CHECK(plain.ensureRegistered());
+        CHECK(versioned.ensureRegistered());
+
+        CHECK(fake.deliver("test:plain_callable", 1, 5, 1u, migratedV1Bytes(11)));
+        CHECK(plain.decodeErrors() == 1u);
+        CHECK(!plain.hasRecords(5));
+        CHECK(fake.deliver("test:plain_callable", 2, 5, 2u, migratedV2Bytes(22, 0.5f)));
+        auto const plainRec = plain.latest(5, 2);
+        CHECK(plainRec && plainRec->value.count == 22 && plainRec->version == 2u);
+
+        CHECK(fake.deliver("test:versioned_callable", 1, 5, 1u, migratedV1Bytes(11)));
+        CHECK(fake.deliver("test:versioned_callable", 2, 5, 3u, migratedV2Bytes(33, 0.25f)));
+        CHECK(versioned.decodeErrors() == 1u);
+        auto const migrated = versioned.latest(5, 2);
+        CHECK(migrated && migrated->tick == 1 && migrated->value.count == 11 && migrated->version == 1u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -663,6 +815,7 @@ int main() {
     testStoreOrderingQueriesCatchUpResetAndDisabledStore();
     testErrorsDestructorAndExceptionSafety();
     testLocalPlayerMapping();
+    testVersionedDecode();
 
     std::printf("playback-sdk tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

@@ -14,7 +14,13 @@ playback::sdk::Channel<MyState> gChannel("mymod:state", 1);
 
 Choose a unique channel name prefixed with your mod ID. Names must be non-empty and at most `PLAYBACK_MOD_DATA_MAX_NAME_LENGTH` (64) bytes.
 
-Call `ensureRegistered()` on world join or on every client tick:
+List Playback as an optional dependency in your mod's LeviLamina `manifest.json` so Playback loads first when installed while your mod still loads when Playback is absent (add a `version` range when you need a minimum Playback version):
+
+```json
+"optionalDependencies": [{ "name": "playback" }]
+```
+
+Call `ensureRegistered()` on world join or on every client tick (the retry loop still handles late loading):
 
 ```cpp
 void onClientTick() {
@@ -34,7 +40,7 @@ Destroying a `Channel<T>` calls `reset()`, which unregisters the handle from Pla
 
 ## Serialization
 
-Provide a serializer either by specializing `Codec<T>` or by passing `EncodeFn` and `DecodeFn` callables to the `Channel<T>` constructor:
+Provide a serializer either by specializing `Codec<T>` or by passing `EncodeFn` and `DecodeFn` (or `VersionedDecodeFn`) callables to the `Channel<T>` constructor:
 
 ```cpp
 template <>
@@ -66,7 +72,11 @@ After `decode` returns `true`, `Channel<T>` also checks `reader.done()`. Any unr
 
 Pass the live runtime ID of the actor the state belongs to when calling `write(actorRuntimeId, value)`. Pass `0` for global or non-actor state.
 
-Playback rewrites records written with the live local player's runtime ID to the replay's `recordedPlayerRuntimeId`. Records written for all other actor IDs (including `0`) are stored and delivered unchanged.
+Only writes with the live local player's runtime ID are rewritten to the replay's `recordedPlayerRuntimeId`. Non-player actors (other players, mobs, items, projectiles) keep their original runtime IDs in the replay level, including after snapshot reloads, because Playback replays the original spawn packets.
+
+If the server re-spawns an entity with a new runtime ID (for example, after it leaves view and returns), records written before and after carry different runtime IDs. Playback tracks entities by `ActorUniqueID` internally for this reason.
+
+IDs stored inside your payload bytes are never rewritten. Do not put the local player's runtime ID inside a payload; pass it as the `actorRuntimeId` argument to `write()`. When a payload must reference another entity, store its `ActorUniqueID`.
 
 ### Write Frequency and Size Limits
 
@@ -92,9 +102,44 @@ Keep payloads small. Each record is limited to `PLAYBACK_MOD_DATA_MAX_RECORD_SIZ
 
 ## Versioning
 
-Every channel carries a `uint32_t` version passed to `Channel<T>`. Increment the version whenever you change the binary format.
+Every channel has a `uint32_t` format version passed to `Channel<T>`. Writes are always tagged with the channel's current version, and every delivered `Record<T>` carries the version it was written with in `record.version`.
 
-When Playback delivers a record whose `channelVersion` does not match `channel.version()`, `Channel<T>` drops the record and increments `decodeErrors()`. Old recordings will not corrupt new decoders.
+- **Version-strict `Codec<T>`:** Implementing `static bool read(Reader&, T&)` decodes only records whose recorded version equals `channel.version()`. Records of other versions are dropped and counted in `decodeErrors()`.
+- **Versioned `Codec<T>`:** Implementing `static bool read(Reader&, T&, uint32_t recordedVersion)` receives every record regardless of version so old layouts can be decoded into the current struct. Return `false` to reject an unsupported version (for example, a newer version); rejected records are dropped and counted in `decodeErrors()`. If both `read` overloads exist, the 3-argument overload is used.
+- **Callable constructors:** `DecodeFn` (`bool(Reader&, T&)`) is version-strict, while `VersionedDecodeFn` (`bool(Reader&, T&, uint32_t)`) receives every version. Passing `nullptr` or a generic variadic lambda as the decoder is ambiguous; pass `DecodeFn{}` or `VersionedDecodeFn{}` explicitly.
+
+When changing a payload layout, bump the channel version, write the new layout in `write()`, and keep a 3-argument `read()` that handles each older version so existing replays continue to work:
+
+```cpp
+struct WeaponState {
+    uint16_t ammo = 0;
+    float spread = 0.0f; // Added in v2.
+};
+
+template <>
+struct playback::sdk::Codec<WeaponState> {
+    static void write(Writer& w, WeaponState const& v) {
+        w.putU16(v.ammo);
+        w.putF32(v.spread);
+    }
+
+    static bool read(Reader& r, WeaponState& out, uint32_t recordedVersion) {
+        if (recordedVersion == 1) {
+            out.ammo = r.getU16();
+            out.spread = 0.0f;
+            return r.ok();
+        }
+        if (recordedVersion == 2) {
+            out.ammo = r.getU16();
+            out.spread = r.getF32();
+            return r.ok();
+        }
+        return false; // Reject unknown or newer versions.
+    }
+};
+
+playback::sdk::Channel<WeaponState> gWeaponChannel("mymod:weapon", 2);
+```
 
 ## Receiving Records in Replay
 
@@ -111,7 +156,7 @@ If you maintain your own storage, call `setStoreRecords(false)` and handle incom
 
 ### Callbacks, Catch-Up Records, and Resets
 
-Register callbacks with `onRecord()` and `onReset()`. Each `Record<T>` has four fields: `tick`, `actor`, `catchUp`, and `value`.
+Register callbacks with `onRecord()` and `onReset()`. Each `Record<T>` has five fields: `tick`, `actor`, `catchUp`, `value`, and `version`.
 
 ```cpp
 gChannel.onRecord([](playback::sdk::Record<MyState> const& rec) {
@@ -281,6 +326,6 @@ Useful `FakePlayback` controls:
 - **`status()` is `ChannelStatus::Rejected`:** The channel name is empty, exceeds `PLAYBACK_MOD_DATA_MAX_NAME_LENGTH` (64 bytes), or is already registered by another `Channel` instance.
 - **No records delivered during replay:**
   - Verify `ensureRegistered()` ran before the replay passed those ticks. Skipped records are only seen again after a rewind.
-  - Check `decodeErrors()`. Non-zero values mean a `channelVersion` mismatch, a `Codec::read()` failure, trailing unread bytes (`!reader.done()`), or an exception inside a callback.
-  - Confirm you are querying the replay actor ID (writes with the live local player's runtime ID are delivered as `state()->recordedPlayerRuntimeId`; other actor IDs are unchanged).
+  - Check `decodeErrors()`. Non-zero values mean a version mismatch (for a 2-argument decoder) or rejected version (from a 3-argument versioned decoder), a `Codec::read()` failure, trailing unread bytes (`!reader.done()`), or an exception inside a callback.
+  - Confirm you are querying the replay actor ID (writes with the live local player's runtime ID are delivered as `state()->recordedPlayerRuntimeId`; non-player actors keep their original runtime ID unless re-spawned by the server).
 - **`write()` returns `false`:** Check that the channel is registered, `state()->isRecording` is `true`, `state()->isRecordingPaused` is `false`, `Writer::ok()` stayed `true`, the serialized record does not exceed `PLAYBACK_MOD_DATA_MAX_RECORD_SIZE` (16384 bytes), and fewer than 4096 records are pending for the current tick.
