@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [msvc, clang-cl]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Configure
+        run: xmake f -y -m release --toolchain=${{ matrix.toolchain }}
+
+      - name: Build
+        run: xmake -y
+
+      - name: Tests
+        run: xmake run playback-sdk-tests
+
+      - name: Flashlight example
+        run: xmake run flashlight-example

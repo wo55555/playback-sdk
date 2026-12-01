@@ -1,0 +1,28 @@
+set_project("playback-sdk")
+set_version("0.1.0")
+set_xmakever("2.8.2")
+
+add_rules("mode.debug", "mode.release")
+
+target("playback-sdk")
+    set_kind("headeronly")
+    add_includedirs("include", {public = true})
+    add_headerfiles("include/(playback/sdk/*.h)", "include/(playback/sdk/*.hpp)")
+
+target("playback-sdk-tests")
+    set_kind("binary")
+    set_default(true)
+    set_languages("c++20")
+    set_runtimes("MD")
+    add_deps("playback-sdk")
+    add_files("tests/main.cpp")
+    add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
+
+target("flashlight-example")
+    set_kind("binary")
+    set_default(true)
+    set_languages("c++20")
+    set_runtimes("MD")
+    add_deps("playback-sdk")
+    add_files("examples/flashlight/main.cpp")
+    add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
