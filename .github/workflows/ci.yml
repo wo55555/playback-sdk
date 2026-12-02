@@ -29,3 +29,6 @@ jobs:
 
       - name: Flashlight example
         run: xmake run flashlight-example
+
+      - name: Tutorial steps
+        run: foreach ($step in 0..5) { xmake run tutorial-step$step; if ($LASTEXITCODE) { exit $LASTEXITCODE } }

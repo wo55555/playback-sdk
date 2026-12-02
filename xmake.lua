@@ -27,3 +27,24 @@ target("flashlight-example")
     add_deps("playback-sdk")
     add_files("examples/flashlight/main.cpp")
     add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
+
+-- Tutorial steps compile against the single header as a mod would vendor it (no playback-sdk dependency).
+for step, name in ipairs({"original", "dependency", "catch_up", "record", "replay", "advanced"}) do
+    target("tutorial-step" .. (step - 1))
+        set_kind("binary")
+        set_default(true)
+        set_languages("c++20")
+        set_runtimes("MD")
+        add_includedirs("include/playback/sdk", "examples/tutorial")
+        add_files("examples/tutorial/step" .. (step - 1) .. "_" .. name .. ".cpp", "tests/tutorial.cpp")
+        add_defines("TUTORIAL_STEP=" .. (step - 1))
+        add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
+end
+
+target("tutorial-no-change")
+    set_kind("object")
+    set_default(true)
+    set_languages("c++20")
+    set_runtimes("MD")
+    add_files("examples/tutorial/no_change_cases.cpp")
+    add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
