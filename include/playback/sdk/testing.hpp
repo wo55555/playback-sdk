@@ -1,6 +1,6 @@
 #pragma once
 
-#include "playback/sdk/playback.hpp"
+#include "playback.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -33,9 +33,13 @@ public:
         activeInstance() = this;
         refreshApi();
         detail::setApiOverride(&api_);
+        prevHooks_ = detail::runtimeHooksOverride();
+        hooks_ = {&cShutdownInProgress, &cPlaybackLoaded};
+        detail::setRuntimeHooksOverride(&hooks_);
     }
 
     ~FakePlayback() noexcept {
+        detail::setRuntimeHooksOverride(prevHooks_);
         detail::setApiOverride(prevOverride_);
         activeInstance() = prevInstance_;
     }
@@ -80,6 +84,15 @@ public:
     // (80 = before isCatchingUp); nullopt restores the full struct.
     void setReportedStateSize(std::optional<uint32_t> size) noexcept {
         reportedStateSize_ = size;
+    }
+
+    // Simulate process exit or an unloaded playback.dll; Channel then skips unregistering.
+    void setShutdownInProgress(bool shuttingDown) noexcept {
+        shutdownInProgress_ = shuttingDown;
+    }
+
+    void setPlaybackModuleLoaded(bool loaded) noexcept {
+        playbackModuleLoaded_ = loaded;
     }
 
     void setReplayPartial(std::optional<float> partial) noexcept {
@@ -238,6 +251,16 @@ private:
         return writeTickOverride_.value_or(static_cast<int64_t>(state_.currentTick));
     }
 
+    static bool cShutdownInProgress() noexcept {
+        auto* self = activeInstance();
+        return self && self->shutdownInProgress_;
+    }
+
+    static bool cPlaybackLoaded() noexcept {
+        auto* self = activeInstance();
+        return self && self->playbackModuleLoaded_;
+    }
+
     static bool cGetState(PlaybackCompatState* out) {
         auto* self = activeInstance();
         if (!self || !self->loaded_ || !out || out->structSize < sizeof(uint32_t) * 2) {
@@ -347,6 +370,10 @@ private:
     FakePlayback* prevInstance_ = nullptr;
     detail::Api const* prevOverride_ = nullptr;
     detail::Api api_{};
+    detail::RuntimeHooks const* prevHooks_ = nullptr;
+    detail::RuntimeHooks hooks_{};
+    bool shutdownInProgress_ = false;
+    bool playbackModuleLoaded_ = true;
 
     State state_{};
     std::optional<int64_t> writeTickOverride_{};

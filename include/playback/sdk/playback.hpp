@@ -1,6 +1,114 @@
 #pragma once
 
-#include "playback/sdk/abi.h"
+// Verbatim copy of abi.h so this header can be vendored on its own; tests check the two stay identical.
+// <abi.h>
+#ifndef PLAYBACK_COMPAT_API_H
+#define PLAYBACK_COMPAT_API_H
+
+#ifdef __cplusplus
+#include <cstdint>
+#else
+#include <stdbool.h>
+#include <stdint.h>
+#endif
+
+#if defined(_WIN32)
+#ifdef PLAYBACK_COMPAT_API_EXPORTS
+#define PLAYBACK_COMPAT_API __declspec(dllexport)
+#else
+#define PLAYBACK_COMPAT_API
+#endif
+#else
+#define PLAYBACK_COMPAT_API
+#endif
+
+#define PLAYBACK_COMPAT_API_VERSION 1u
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct PlaybackCompatState {
+    uint32_t structSize;
+    uint32_t apiVersion;
+    uint8_t  isRecording;
+    uint8_t  isRecordingPaused;
+    uint8_t  isReplayActive;
+    uint8_t  isReplayPaused;
+    uint8_t  isExporting;
+    uint8_t  isPreviewing;
+    uint8_t  isFirstPersonFollow;
+    uint8_t  isThirdPersonFollow;
+    uint8_t  isFreecam;
+    uint8_t  shouldShowModHud;
+    uint8_t  isHideHudActive;
+    uint8_t  hasReplayPartial;
+    uint8_t  reserved0[4];
+    int32_t  currentTick;
+    int32_t  totalTicks;
+    float    replaySpeed;
+    float    replayPartial;
+    double   replayTimeSeconds;
+    int64_t  followedActorRuntimeId;
+    int64_t  recordedPlayerRuntimeId;
+    uint64_t seekGeneration;
+    int64_t  replayClockTick;
+    // Set while Playback fast-forwards recorded packets and records to reach a seek target. Code running now
+    // rebuilds state; skip one-shot effects such as sounds, particles and screens.
+    uint8_t  isCatchingUp;
+    uint8_t  reserved1[7];
+} PlaybackCompatState;
+
+PLAYBACK_COMPAT_API uint32_t playback_get_compat_api_version(void);
+PLAYBACK_COMPAT_API bool     playback_get_compat_state(PlaybackCompatState* outState);
+
+// Mod data channels let a mod store its own client-side state in a recording and receive it again on replay.
+// All functions and callbacks run on the client thread.
+
+#define PLAYBACK_MOD_DATA_MAX_NAME_LENGTH 64u
+#define PLAYBACK_MOD_DATA_MAX_RECORD_SIZE 16384u
+
+// Set while Playback replays records to rebuild state for a seek; skip one-shot effects such as sounds.
+#define PLAYBACK_MOD_DATA_FLAG_CATCH_UP 0x1u
+
+typedef struct PlaybackModDataRecord {
+    uint32_t structSize;
+    uint32_t flags;
+    int64_t  tick;
+    // Runtime id in the replay level. Records written for the recording player carry recordedPlayerRuntimeId.
+    int64_t        actorRuntimeId;
+    uint32_t       channelVersion;
+    uint32_t       size;
+    uint8_t const* data;
+} PlaybackModDataRecord;
+
+typedef void (*PlaybackModDataRecordFn)(void* userData, PlaybackModDataRecord const* record);
+// Previously delivered records no longer apply: the replay started, stopped, or is about to be rebuilt from tick 0.
+typedef void (*PlaybackModDataResetFn)(void* userData);
+
+typedef struct PlaybackModDataCallbacks {
+    uint32_t                structSize;
+    uint32_t                reserved0;
+    void*                   userData;
+    PlaybackModDataRecordFn onRecord;
+    PlaybackModDataResetFn  onReset;
+} PlaybackModDataCallbacks;
+
+// Returns a non-zero handle, or 0 when the name is empty, too long, or already registered.
+PLAYBACK_COMPAT_API uint32_t
+playback_compat_register_channel(char const* name, uint32_t version, PlaybackModDataCallbacks const* callbacks);
+PLAYBACK_COMPAT_API void playback_compat_unregister_channel(uint32_t channel);
+// Appends a record to the current recorded tick. Pass the live runtime id of the actor the data belongs to, or 0.
+// Returns false when nothing is recording, recording is paused, or the record is too large.
+PLAYBACK_COMPAT_API bool
+playback_compat_write(uint32_t channel, int64_t actorRuntimeId, void const* data, uint32_t size);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // PLAYBACK_COMPAT_API_H
+// </abi.h>
 
 #include <algorithm>
 #include <bit>
@@ -61,8 +169,19 @@ inline Api const*& apiOverrideSlot() noexcept {
 }
 
 // Replaces playback.dll lookup for in-process testing; pass nullptr to restore default resolution.
+inline uint64_t& apiGenerationSlot() noexcept {
+    static uint64_t generation = 0;
+    return generation;
+}
+
+// Bumped whenever the override changes so channels retry registration immediately.
+inline uint64_t apiGeneration() noexcept {
+    return apiGenerationSlot();
+}
+
 inline void setApiOverride(Api const* api) noexcept {
     apiOverrideSlot() = api;
+    ++apiGenerationSlot();
 }
 
 inline Api const* apiOverride() noexcept {
@@ -126,6 +245,109 @@ inline Clock::time_point now() noexcept {
     return Clock::now();
 }
 
+// Checks made before calling into playback.dll from a destructor; overridable for in-process testing.
+struct RuntimeHooks {
+    bool (*shutdownInProgress)() noexcept = nullptr;
+    bool (*playbackLoaded)() noexcept = nullptr;
+};
+
+inline RuntimeHooks const*& runtimeHooksSlot() noexcept {
+    static RuntimeHooks const* slot = nullptr;
+    return slot;
+}
+
+inline void setRuntimeHooksOverride(RuntimeHooks const* hooks) noexcept {
+    runtimeHooksSlot() = hooks;
+}
+
+inline RuntimeHooks const* runtimeHooksOverride() noexcept {
+    return runtimeHooksSlot();
+}
+
+// True while the process exits (DLL_PROCESS_DETACH from ExitProcess), as opposed to a FreeLibrary unload.
+inline bool processShuttingDown() noexcept {
+    if (auto const* hooks = runtimeHooksSlot(); hooks && hooks->shutdownInProgress) {
+        return hooks->shutdownInProgress();
+    }
+#if defined(_WIN32)
+    using ShutdownFn = BOOLEAN(NTAPI*)();
+    static ShutdownFn const fn = []() noexcept -> ShutdownFn {
+        HMODULE const ntdll = ::GetModuleHandleW(L"ntdll.dll");
+        return ntdll ? reinterpret_cast<ShutdownFn>(::GetProcAddress(ntdll, "RtlDllShutdownInProgress")) : nullptr;
+    }();
+    return fn && fn() != 0;
+#else
+    return false;
+#endif
+}
+
+inline bool playbackLoaded() noexcept {
+    if (auto const* hooks = runtimeHooksSlot(); hooks && hooks->playbackLoaded) {
+        return hooks->playbackLoaded();
+    }
+    if (apiOverrideSlot()) {
+        return true;
+    }
+#if defined(_WIN32)
+    return ::GetModuleHandleW(L"playback.dll") != nullptr;
+#else
+    return false;
+#endif
+}
+
+inline bool canCallPlayback() noexcept {
+    return !processShuttingDown() && playbackLoaded();
+}
+
+// Every live Channel in this module, so state() can register them without the mod asking.
+// Linking only touches pointers, which keeps static Channel construction safe inside DllMain.
+class ChannelBase {
+public:
+    ChannelBase(ChannelBase const&) = delete;
+    ChannelBase& operator=(ChannelBase const&) = delete;
+
+protected:
+    using RegisterFn = bool (*)(ChannelBase&) noexcept;
+
+    explicit ChannelBase(RegisterFn registerFn) noexcept
+        : registerFn_(registerFn)
+        , next_(head()) {
+        if (next_) {
+            next_->prev_ = this;
+        }
+        head() = this;
+    }
+
+    ~ChannelBase() {
+        if (prev_) {
+            prev_->next_ = next_;
+        } else {
+            head() = next_;
+        }
+        if (next_) {
+            next_->prev_ = prev_;
+        }
+    }
+
+private:
+    friend void registerPendingChannels() noexcept;
+
+    static ChannelBase*& head() noexcept {
+        static ChannelBase* first = nullptr;
+        return first;
+    }
+
+    RegisterFn registerFn_ = nullptr;
+    ChannelBase* prev_ = nullptr;
+    ChannelBase* next_ = nullptr;
+};
+
+inline void registerPendingChannels() noexcept {
+    for (ChannelBase* ch = ChannelBase::head(); ch; ch = ch->next_) {
+        ch->registerFn_(*ch);
+    }
+}
+
 } // namespace detail
 
 struct State {
@@ -163,7 +385,9 @@ inline bool available() noexcept {
 }
 
 // Call on the client thread, including render hooks that run on it; not from render worker threads.
+// Also registers this module's channels that are not registered yet (rate-limited).
 inline std::optional<State> state() noexcept {
+    detail::registerPendingChannels();
     auto const resolved = detail::resolveApi();
     if (!resolved.api.getState) {
         return std::nullopt;
@@ -482,11 +706,12 @@ enum class ChannelStatus : uint8_t {
     Registered,
 };
 
-// Typed mod data channel. Client thread only.
-// Register before a replay starts (call ensureRegistered on world join / each client tick,
-// since a replay-only consumer never calls write()).
+// Typed mod data channel. Client thread only. Safe as a static: the constructor never calls Playback.
+// Registration is automatic: write(), latest(), hasRecords(), range() and state() register pending channels.
+// Records only arrive while registered, so a replay-only consumer must touch one of those (or
+// ensureRegistered()) before the replay starts, e.g. by calling state() each client tick.
 template <class T>
-class Channel {
+class Channel : private detail::ChannelBase {
 public:
     using Status = ChannelStatus;
     using EncodeFn = std::function<void(Writer&, T const&)>;
@@ -497,7 +722,8 @@ public:
 
     Channel(std::string name, uint32_t version)
         requires detail::CodecWrite<T> && (detail::CodecRead<T> || detail::CodecVersionedRead<T>)
-        : name_(std::move(name))
+        : ChannelBase(&Channel::registerThunk)
+        , name_(std::move(name))
         , version_(version)
         , encode_([](Writer& w, T const& v) { Codec<T>::write(w, v); })
         , decode_(codecDecode())
@@ -505,14 +731,16 @@ public:
 
     // decode only sees records written with exactly this channel's version.
     Channel(std::string name, uint32_t version, EncodeFn encode, DecodeFn decode)
-        : name_(std::move(name))
+        : ChannelBase(&Channel::registerThunk)
+        , name_(std::move(name))
         , version_(version)
         , encode_(std::move(encode))
         , decode_(adaptDecode(std::move(decode))) {}
 
     // decode sees every record with its recorded version; return false to reject it.
     Channel(std::string name, uint32_t version, EncodeFn encode, VersionedDecodeFn decode)
-        : name_(std::move(name))
+        : ChannelBase(&Channel::registerThunk)
+        , name_(std::move(name))
         , version_(version)
         , encode_(std::move(encode))
         , decode_(std::move(decode))
@@ -527,21 +755,24 @@ public:
     Channel(Channel&&) = delete;
     Channel& operator=(Channel&&) = delete;
 
-    // Lazily registers the channel; retries at most once per second while Playback is absent.
-    // Stops retrying permanently on Unsupported or Rejected until reset().
+    // Registers now if possible. Called automatically; use it to force an attempt or to log status().
+    // Retries at most once per second while Playback is absent or rejected the channel (Rejected);
+    // stops on Unsupported (Playback without mod data exports) until reset().
     bool ensureRegistered() noexcept {
         if (status_ == ChannelStatus::Registered) {
             return true;
         }
-        if (status_ == ChannelStatus::Unsupported || status_ == ChannelStatus::Rejected) {
+        if (status_ == ChannelStatus::Unsupported) {
             return false;
         }
 
         auto const now = detail::now();
-        if (lastAttempt_ && (now - *lastAttempt_) < std::chrono::seconds(1)) {
+        auto const generation = detail::apiGeneration();
+        if (lastAttempt_ && attemptGeneration_ == generation && (now - *lastAttempt_) < std::chrono::seconds(1)) {
             return false;
         }
         lastAttempt_ = now;
+        attemptGeneration_ = generation;
 
         auto const resolved = detail::resolveApi();
         if (resolved.presence == detail::ApiPresence::NotLoaded) {
@@ -571,8 +802,10 @@ public:
         return true;
     }
 
+    // Unregisters unless the process is exiting or playback.dll is no longer loaded; Playback drops
+    // all registrations itself then, and calling into it could crash.
     void reset() noexcept {
-        if (handle_ != 0 && api_.unregisterChannel) {
+        if (handle_ != 0 && api_.unregisterChannel && detail::canCallPlayback()) {
             api_.unregisterChannel(handle_);
         }
         handle_ = 0;
@@ -630,11 +863,13 @@ public:
     }
 
     bool hasRecords(int64_t actorRuntimeId) const noexcept {
+        touch();
         auto const it = store_.find(actorRuntimeId);
         return it != store_.end() && !it->second.empty();
     }
 
     std::optional<Record<T>> latest(int64_t actorRuntimeId, int64_t tick) const {
+        touch();
         auto const it = store_.find(actorRuntimeId);
         if (it == store_.end()) {
             return std::nullopt;
@@ -653,6 +888,7 @@ public:
     }
 
     std::vector<Record<T>> range(int64_t actorRuntimeId, int64_t fromTick, int64_t toTick) const {
+        touch();
         auto const it = store_.find(actorRuntimeId);
         if (it == store_.end() || fromTick > toTick) {
             return {};
@@ -681,6 +917,15 @@ public:
     uint64_t decodeErrors() const noexcept { return decodeErrors_; }
 
 private:
+    static bool registerThunk(detail::ChannelBase& base) noexcept {
+        return static_cast<Channel&>(base).ensureRegistered();
+    }
+
+    // Queries are const for callers but may register; a Channel is never itself a const object.
+    void touch() const noexcept {
+        const_cast<Channel*>(this)->ensureRegistered();
+    }
+
     static VersionedDecodeFn codecDecode() {
         if constexpr (detail::CodecVersionedRead<T>) {
             return [](Reader& r, T& out, uint32_t recordedVersion) {
@@ -784,6 +1029,7 @@ private:
     uint32_t handle_ = 0;
     ChannelStatus status_ = ChannelStatus::NotLoaded;
     std::optional<detail::Clock::time_point> lastAttempt_{};
+    uint64_t attemptGeneration_ = 0;
     bool storeRecords_ = true;
 
     std::unordered_map<int64_t, std::vector<Record<T>>> store_{};

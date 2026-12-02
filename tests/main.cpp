@@ -1,3 +1,5 @@
+// abi.h first: playback.hpp must then skip its embedded copy through the shared include guard.
+#include "playback/sdk/abi.h"
 #include "playback/sdk/playback.hpp"
 #include "playback/sdk/testing.hpp"
 
@@ -5,6 +7,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string_view>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -456,19 +461,106 @@ void testStatusesUnsupportedAndRejected() {
     CHECK(ch.ensureRegistered());
     CHECK(ch.status() == ChannelStatus::Registered);
 
-    // Rejected: duplicate channel name returns 0 -> permanently Rejected until reset().
+    // Rejected: duplicate channel name returns 0; retried at most once per second.
     Channel<SamplePayload> dup("test:unsupported", 1);
     CHECK(!dup.ensureRegistered());
     CHECK(dup.status() == ChannelStatus::Rejected);
 
     ch.reset();
-    TestClock::advance(std::chrono::seconds(10));
-    CHECK(!dup.ensureRegistered());
+    TestClock::advance(std::chrono::milliseconds(999));
+    CHECK(!dup.hasRecords(1));
     CHECK(dup.status() == ChannelStatus::Rejected);
 
-    dup.reset();
-    CHECK(dup.ensureRegistered());
+    TestClock::advance(std::chrono::milliseconds(1));
+    CHECK(!dup.hasRecords(1));
     CHECK(dup.status() == ChannelStatus::Registered);
+}
+
+void testAutomaticRegistration() {
+    TestClock::Guard clockGuard;
+    {
+        FakePlayback fake;
+        Channel<SamplePayload> viaLatest("test:auto_latest", 1);
+        Channel<SamplePayload> viaState("test:auto_state", 1);
+        Channel<SamplePayload> viaWrite("test:auto_write", 1);
+        CHECK(fake.registeredChannelCount() == 0u);
+
+        CHECK(!viaLatest.latest(1, 0).has_value());
+        CHECK(viaLatest.isRegistered());
+        CHECK(!viaState.isRegistered());
+
+        CHECK(state().has_value());
+        CHECK(viaState.isRegistered());
+        CHECK(viaWrite.isRegistered());
+        CHECK(fake.registeredChannelCount() == 3u);
+    }
+
+    // Playback missing: attempts are rate-limited; a new Playback instance is picked up immediately.
+    Channel<SamplePayload> late("test:auto_late", 1);
+    CHECK(!state().has_value());
+    CHECK(!late.hasRecords(1));
+    CHECK(late.status() == ChannelStatus::NotLoaded);
+    {
+        FakePlayback fake;
+        CHECK(state().has_value());
+        CHECK(late.isRegistered());
+        CHECK(fake.isChannelRegistered("test:auto_late"));
+
+        fake.setRecording(true);
+        Channel<SamplePayload> writer("test:auto_write_only", 1);
+        CHECK(writer.write(1, SamplePayload{}));
+        CHECK(fake.writes().size() == 1);
+    }
+}
+
+void testDestructionSafety() {
+    FakePlayback fake;
+    {
+        Channel<SamplePayload> ch("test:dtor_normal", 1);
+        CHECK(ch.ensureRegistered());
+        CHECK(fake.isChannelRegistered("test:dtor_normal"));
+    }
+    CHECK(!fake.isChannelRegistered("test:dtor_normal"));
+
+    fake.setShutdownInProgress(true);
+    {
+        Channel<SamplePayload> ch("test:dtor_shutdown", 1);
+        CHECK(ch.ensureRegistered());
+    }
+    CHECK(fake.isChannelRegistered("test:dtor_shutdown"));
+    fake.setShutdownInProgress(false);
+
+    fake.setPlaybackModuleLoaded(false);
+    {
+        Channel<SamplePayload> ch("test:dtor_unloaded", 1);
+        CHECK(ch.ensureRegistered());
+        ch.reset();
+        CHECK(fake.isChannelRegistered("test:dtor_unloaded"));
+        CHECK(ch.status() == ChannelStatus::NotLoaded);
+    }
+    CHECK(fake.isChannelRegistered("test:dtor_unloaded"));
+    fake.setPlaybackModuleLoaded(true);
+    CHECK(detail::canCallPlayback());
+}
+
+std::string readSourceFile(char const* relativePath) {
+    std::ifstream in(std::string(PLAYBACK_SDK_SOURCE_DIR) + "/" + relativePath, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+void testEmbeddedAbiMatchesAbiHeader() {
+    auto const abi = readSourceFile("include/playback/sdk/abi.h");
+    auto const hpp = readSourceFile("include/playback/sdk/playback.hpp");
+    constexpr std::string_view open = "// <abi.h>\n";
+    constexpr std::string_view close = "// </abi.h>\n";
+    auto const begin = hpp.find(open);
+    auto const end = hpp.find(close);
+    CHECK(!abi.empty());
+    CHECK(begin != std::string::npos && end != std::string::npos && begin < end);
+    if (begin != std::string::npos && end != std::string::npos && begin < end) {
+        auto const start = begin + open.size();
+        CHECK(std::string_view(hpp).substr(start, end - start) == abi);
+    }
 }
 
 void testWriteValidationAndCallableCodec() {
@@ -875,6 +967,9 @@ int main() {
     testLocalPlayerMapping();
     testVersionedDecode();
     testCatchingUp();
+    testAutomaticRegistration();
+    testDestructionSafety();
+    testEmbeddedAbiMatchesAbiHeader();
 
     std::printf("playback-sdk tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

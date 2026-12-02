@@ -33,17 +33,15 @@ void printState(char const* label, std::optional<example::FlashlightState> const
 constexpr int64_t kPlayer = 42;
 constexpr int64_t kReplayPlayer = 9001;
 
-void runWithoutPlayback() {
+void runWithoutPlayback(example::FlashlightSync& sync) {
     std::printf("-- Playback absent\n");
-    example::FlashlightSync sync;
     sync.tick(kPlayer, {true, 1.0f});
     expect(sync.status() == playback::sdk::ChannelStatus::NotLoaded, "channel stays unregistered");
     expect(!sync.stateFor(kPlayer, 0).has_value(), "stateFor returns nullopt");
 }
 
-void runWithFakePlayback() {
+void runWithFakePlayback(example::FlashlightSync& sync) {
     playback::sdk::testing::FakePlayback fake;
-    example::FlashlightSync sync;
 
     std::printf("-- not recording\n");
     sync.tick(kPlayer, {true, 1.0f});
@@ -136,8 +134,10 @@ void runWithFakePlayback() {
 } // namespace
 
 int main() {
-    runWithoutPlayback();
-    runWithFakePlayback();
+    // Created at mod enable, not as another static: its constructor uses flashlightChannel.
+    example::FlashlightSync sync;
+    runWithoutPlayback(sync);
+    runWithFakePlayback(sync);
     std::printf("flashlight example: %s\n", gFailed == 0 ? "all expectations met" : "expectations FAILED");
     return gFailed == 0 ? 0 : 1;
 }

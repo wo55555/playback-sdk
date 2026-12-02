@@ -16,6 +16,7 @@ target("playback-sdk-tests")
     set_runtimes("MD")
     add_deps("playback-sdk")
     add_files("tests/main.cpp")
+    add_defines('PLAYBACK_SDK_SOURCE_DIR="' .. path.unix(os.scriptdir()) .. '"')
     add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
 
 target("flashlight-example")
