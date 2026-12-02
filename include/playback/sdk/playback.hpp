@@ -699,6 +699,26 @@ struct Record {
     uint32_t version = 0; // channelVersion the record was written with
 };
 
+// Callbacks given where the channel is defined; storing them makes no Playback call, so this is safe in
+// static initialization: Channel<T> ch{"mod:name", 1, {.onRecord = ..., .onReset = ...}};
+template <class T>
+struct ChannelCallbacks {
+    // Called after the record is stored (when storeRecords is enabled).
+    // Skip one-shot effects (sounds, particles) when record.catchUp is true.
+    std::function<void(Record<T> const&)> onRecord = nullptr;
+    // Previously delivered records no longer apply; the store has already been cleared.
+    std::function<void()> onReset = nullptr;
+};
+
+// Channel::sample result. prev and next point into the channel's store: they stay valid until the next
+// record delivery, reset, clearStore() or the channel's destruction, so copy what you keep.
+template <class T>
+struct Sample {
+    Record<T> const& prev; // latest record at or before floor(t)
+    Record<T> const* next; // latest record at exactly floor(t) + 1, or null
+    float alpha;           // t - floor(t), in [0, 1): blend weight toward next
+};
+
 enum class ChannelStatus : uint8_t {
     NotLoaded,
     Unsupported,
@@ -719,32 +739,39 @@ public:
     using VersionedDecodeFn = std::function<bool(Reader&, T&, uint32_t)>;
     using RecordCallback = std::function<void(Record<T> const&)>;
     using ResetCallback = std::function<void()>;
+    using Callbacks = ChannelCallbacks<T>;
 
-    Channel(std::string name, uint32_t version)
+    Channel(std::string name, uint32_t version, Callbacks callbacks = {})
         requires detail::CodecWrite<T> && (detail::CodecRead<T> || detail::CodecVersionedRead<T>)
         : ChannelBase(&Channel::registerThunk)
         , name_(std::move(name))
         , version_(version)
         , encode_([](Writer& w, T const& v) { Codec<T>::write(w, v); })
         , decode_(codecDecode())
-        , versionedDecode_(detail::CodecVersionedRead<T>) {}
+        , versionedDecode_(detail::CodecVersionedRead<T>)
+        , onRecord_(std::move(callbacks.onRecord))
+        , onReset_(std::move(callbacks.onReset)) {}
 
     // decode only sees records written with exactly this channel's version.
-    Channel(std::string name, uint32_t version, EncodeFn encode, DecodeFn decode)
+    Channel(std::string name, uint32_t version, EncodeFn encode, DecodeFn decode, Callbacks callbacks = {})
         : ChannelBase(&Channel::registerThunk)
         , name_(std::move(name))
         , version_(version)
         , encode_(std::move(encode))
-        , decode_(adaptDecode(std::move(decode))) {}
+        , decode_(adaptDecode(std::move(decode)))
+        , onRecord_(std::move(callbacks.onRecord))
+        , onReset_(std::move(callbacks.onReset)) {}
 
     // decode sees every record with its recorded version; return false to reject it.
-    Channel(std::string name, uint32_t version, EncodeFn encode, VersionedDecodeFn decode)
+    Channel(std::string name, uint32_t version, EncodeFn encode, VersionedDecodeFn decode, Callbacks callbacks = {})
         : ChannelBase(&Channel::registerThunk)
         , name_(std::move(name))
         , version_(version)
         , encode_(std::move(encode))
         , decode_(std::move(decode))
-        , versionedDecode_(true) {}
+        , versionedDecode_(true)
+        , onRecord_(std::move(callbacks.onRecord))
+        , onReset_(std::move(callbacks.onReset)) {}
 
     ~Channel() noexcept {
         reset();
@@ -885,6 +912,28 @@ public:
             return std::nullopt;
         }
         return *std::prev(at);
+    }
+
+    // Records around replay time t (e.g. replayTick(state, frameAlpha)) for interpolation. nullopt when
+    // t is negative or NaN, or the actor has no record at or before floor(t). See Sample for lifetimes.
+    std::optional<Sample<T>> sample(int64_t actorRuntimeId, double t) const {
+        touch();
+        auto const it = store_.find(actorRuntimeId);
+        if (it == store_.end() || !(t >= 0.0)) {
+            return std::nullopt;
+        }
+        double const whole = (std::min)(std::floor(t), 9.0e18);
+        auto const tick = static_cast<int64_t>(whole);
+        auto const& records = it->second;
+        auto const byTick = [](int64_t value, Record<T> const& r) noexcept { return value < r.tick; };
+        auto const at = std::upper_bound(records.begin(), records.end(), tick, byTick);
+        if (at == records.begin()) {
+            return std::nullopt;
+        }
+        auto const afterNext = std::upper_bound(at, records.end(), tick + 1, byTick);
+        Record<T> const* next = afterNext != at ? &*std::prev(afterNext) : nullptr;
+        float const alpha = (std::min)(static_cast<float>(t - whole), std::nextafter(1.0f, 0.0f));
+        return Sample<T>{*std::prev(at), next, alpha};
     }
 
     std::vector<Record<T>> range(int64_t actorRuntimeId, int64_t fromTick, int64_t toTick) const {

@@ -38,15 +38,30 @@ struct Codec<example::FlashlightState> {
 
 namespace example {
 
+inline uint32_t clicksPlayed = 0;
+
+inline void playClickOnToggle(playback::sdk::Record<FlashlightState> const& rec);
+
 // Static is fine: the channel registers itself on first use and is safe at process exit and mod unload.
-inline playback::sdk::Channel<FlashlightState> flashlightChannel{"example:flashlight", 1};
+// Callbacks given here are only stored, so they are safe during static initialization too.
+inline playback::sdk::Channel<FlashlightState> flashlightChannel{"example:flashlight", 1, {.onRecord = playClickOnToggle}};
+
+inline void playClickOnToggle(playback::sdk::Record<FlashlightState> const& rec) {
+    // Catch-up records rebuild state after a seek; playing one-shot effects for them would
+    // fire every click between the old and new position at once.
+    if (rec.catchUp) {
+        return;
+    }
+    auto const prev = flashlightChannel.latest(rec.actor, rec.tick - 1);
+    if (prev && prev->value.on != rec.value.on) {
+        ++clicksPlayed;
+        std::printf("  [sound] click (actor %lld, %s)\n", static_cast<long long>(rec.actor), rec.value.on ? "on" : "off");
+    }
+}
 
 // Records the local player's flashlight and restores it for any actor during replay. Client thread only.
 class FlashlightSync {
 public:
-    FlashlightSync() {
-        flashlightChannel.onRecord([this](playback::sdk::Record<FlashlightState> const& rec) { handleRecord(rec); });
-    }
 
     // Call every client tick, not only while recording.
     void tick(int64_t playerActorId, FlashlightState const& live) {
@@ -75,30 +90,12 @@ public:
         return rec->value;
     }
 
-    uint32_t clickCount() const noexcept { return clicks_; }
+    uint32_t clickCount() const noexcept { return clicksPlayed; }
     playback::sdk::ChannelStatus status() const noexcept { return flashlightChannel.status(); }
 
 private:
-    void handleRecord(playback::sdk::Record<FlashlightState> const& rec) {
-        // Catch-up records rebuild state after a seek; playing one-shot effects for them would
-        // fire every click between the old and new position at once.
-        if (rec.catchUp) {
-            return;
-        }
-        auto const prev = flashlightChannel.latest(rec.actor, rec.tick - 1);
-        if (prev && prev->value.on != rec.value.on) {
-            playClick(rec.actor, rec.value.on);
-        }
-    }
-
-    void playClick(int64_t actorId, bool on) {
-        ++clicks_;
-        std::printf("  [sound] click (actor %lld, %s)\n", static_cast<long long>(actorId), on ? "on" : "off");
-    }
-
     std::optional<FlashlightState> lastWritten_{};
     bool wasRecording_ = false;
-    uint32_t clicks_ = 0;
 };
 
 } // namespace example

@@ -11,8 +11,6 @@
 #include "game.hpp"
 #include "playback.hpp" // step 1
 
-#include <cmath>
-#include <cstdint>
 #include <unordered_map>
 
 namespace {
@@ -40,22 +38,18 @@ bool gLocalOn = false;
 std::unordered_map<game::ActorId, bool> gRemoteOn;
 
 // step 3: a static channel is safe; it registers itself on first use and needs no cleanup.
-playback::sdk::Channel<Light> gLightChannel{"flashlight:light", 1};
-
-} // namespace
-
-void onEnable() {
-    // step 4: replay the recorded player's click. Install callbacks here, not in another static's constructor.
-    gLightChannel.onRecord([](playback::sdk::Record<Light> const& rec) {
-        if (rec.catchUp) {
-            return; // step 4: a seek redelivers many records at once; apply state only, no sound
-        }
+playback::sdk::Channel<Light> gLightChannel{"flashlight:light", 1, {
+    // step 4: replay the recorded player's click. A seek redelivers many records at once as catch-up; no sound for those.
+    .onRecord = [](playback::sdk::Record<Light> const& rec) {
         auto const prev = gLightChannel.latest(rec.actor, rec.tick - 1);
-        if (prev && prev->value.on != rec.value.on) {
+        if (!rec.catchUp && prev && prev->value.on != rec.value.on) {
             game::playSound("flashlight.click", rec.actor);
         }
-    });
-}
+    },
+}};
+} // namespace
+
+void onEnable() {}
 
 void onKeyPress(game::Key key) {
     if (key == game::Key::Flashlight) {
@@ -89,9 +83,8 @@ void onRenderFrame(float frameAlpha) {
         bool on = actor == game::localPlayer() ? gLocalOn : gRemoteOn[actor];
         // step 4: in a replay, actors with records (the recorded player) use them; others keep live state.
         if (pb && pb->isReplayActive) {
-            auto const tick = static_cast<int64_t>(std::floor(playback::sdk::replayTick(*pb, frameAlpha)));
-            if (auto const rec = gLightChannel.latest(actor, tick)) {
-                on = rec->value.on;
+            if (auto const s = gLightChannel.sample(actor, playback::sdk::replayTick(*pb, frameAlpha))) {
+                on = s->prev.value.on;
             }
         }
         game::renderLight(actor, on);

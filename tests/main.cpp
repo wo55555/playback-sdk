@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <string_view>
+#include <utility>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -543,6 +544,88 @@ void testDestructionSafety() {
     CHECK(detail::canCallPlayback());
 }
 
+std::vector<uint8_t> encodeSample(SamplePayload const& p) {
+    Writer w;
+    Codec<SamplePayload>::write(w, p);
+    return w.take();
+}
+
+void testCallbacksAtDefinition() {
+    FakePlayback fake;
+    int resets = 0;
+    std::vector<int64_t> ticks;
+    Channel<SamplePayload> ch("test:callbacks", 1, {
+        .onRecord = [&](Record<SamplePayload> const& rec) { ticks.push_back(rec.tick); },
+        .onReset = [&] { ++resets; },
+    });
+    CHECK(ch.ensureRegistered());
+    CHECK(fake.deliver("test:callbacks", 3, 10, encodeSample({}), false));
+    CHECK(ticks == std::vector<int64_t>{3});
+    fake.reset();
+    CHECK(resets == 1);
+
+    // The setters still replace callbacks given at definition.
+    ch.onRecord(nullptr);
+    CHECK(fake.deliver("test:callbacks", 4, 10, encodeSample({}), false));
+    CHECK(ticks.size() == 1u);
+    CHECK(ch.latest(10, 4).has_value());
+
+    // A static with only one callback; its constructor runs before Playback is reachable.
+    static int staticRecords = 0;
+    static Channel<SamplePayload> staticCh{"test:callbacks_static", 1, {.onRecord = [](Record<SamplePayload> const&) {
+                                                                            ++staticRecords;
+                                                                        }}};
+    CHECK(staticCh.ensureRegistered());
+    CHECK(fake.deliver("test:callbacks_static", 1, 10, encodeSample({}), false));
+    CHECK(staticRecords == 1);
+    staticCh.reset();
+
+    Channel<CustomOnlyPayload> custom(
+        "test:callbacks_custom",
+        1,
+        [](Writer& w, CustomOnlyPayload const& v) { w.putI64(v.id); },
+        [](Reader& r, CustomOnlyPayload& v) {
+            v.id = r.getI64();
+            return r.ok();
+        },
+        {.onReset = [&] { ++resets; }}
+    );
+    CHECK(custom.ensureRegistered());
+    fake.reset();
+    CHECK(resets == 3);
+}
+
+void testSample() {
+    FakePlayback fake;
+    Channel<SamplePayload> ch("test:sample", 1);
+    CHECK(ch.ensureRegistered());
+    CHECK(!ch.sample(10, 5.0).has_value());
+
+    for (auto const [tick, count] : {std::pair{4, 40}, {5, 50}, {5, 51}, {8, 80}}) {
+        CHECK(fake.deliver("test:sample", tick, 10, encodeSample({false, count, 0.0f, "", {}}), false));
+    }
+    CHECK(!ch.sample(10, 3.99).has_value());
+    CHECK(!ch.sample(10, -0.5).has_value());
+    CHECK(!ch.sample(10, std::nan("")).has_value());
+    CHECK(!ch.sample(20, 5.0).has_value());
+
+    auto const between = ch.sample(10, 4.25);
+    CHECK(between && between->prev.tick == 4 && between->alpha == 0.25f);
+    CHECK(between && between->next && between->next->value.count == 51);
+
+    auto const onTick = ch.sample(10, 5.0);
+    CHECK(onTick && onTick->prev.value.count == 51 && !onTick->next && onTick->alpha == 0.0f);
+
+    auto const gap = ch.sample(10, 7.5);
+    CHECK(gap && gap->prev.tick == 5 && gap->next && gap->next->tick == 8 && gap->alpha == 0.5f);
+
+    auto const after = ch.sample(10, 1e30);
+    CHECK(after && after->prev.tick == 8 && !after->next && after->alpha < 1.0f);
+
+    fake.reset();
+    CHECK(!ch.sample(10, 5.0).has_value());
+}
+
 std::string readSourceFile(char const* relativePath) {
     std::ifstream in(std::string(PLAYBACK_SDK_SOURCE_DIR) + "/" + relativePath, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -969,6 +1052,8 @@ int main() {
     testCatchingUp();
     testAutomaticRegistration();
     testDestructionSafety();
+    testCallbacksAtDefinition();
+    testSample();
     testEmbeddedAbiMatchesAbiHeader();
 
     std::printf("playback-sdk tests: %d passed, %d failed\n", gPassed, gFailed);

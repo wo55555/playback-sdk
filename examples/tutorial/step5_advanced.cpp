@@ -47,22 +47,18 @@ float gLocalBrightness = 1.0f; // step 5
 std::unordered_map<game::ActorId, bool> gRemoteOn;
 
 // step 3: a static channel is safe; it registers itself on first use and needs no cleanup.
-playback::sdk::Channel<Light> gLightChannel{"flashlight:light", 2}; // step 5: version 2
-
-} // namespace
-
-void onEnable() {
-    // step 4: replay the recorded player's click. Install callbacks here, not in another static's constructor.
-    gLightChannel.onRecord([](playback::sdk::Record<Light> const& rec) {
-        if (rec.catchUp) {
-            return; // step 4: a seek redelivers many records at once; apply state only, no sound
-        }
+playback::sdk::Channel<Light> gLightChannel{"flashlight:light", 2, { // step 5: version 2
+    // step 4: replay the recorded player's click. A seek redelivers many records at once as catch-up; no sound for those.
+    .onRecord = [](playback::sdk::Record<Light> const& rec) {
         auto const prev = gLightChannel.latest(rec.actor, rec.tick - 1);
-        if (prev && prev->value.on != rec.value.on) {
+        if (!rec.catchUp && prev && prev->value.on != rec.value.on) {
             game::playSound("flashlight.click", rec.actor);
         }
-    });
-}
+    },
+}};
+} // namespace
+
+void onEnable() {}
 
 void onKeyPress(game::Key key) {
     if (key == game::Key::Flashlight) {
@@ -103,16 +99,12 @@ void onRenderFrame(float frameAlpha) {
         float brightness = actor == game::localPlayer() ? gLocalBrightness : 1.0f; // step 5
         // step 4: in a replay, actors with records (the recorded player) use them; others keep live state.
         if (pb && pb->isReplayActive) {
-            double const t = playback::sdk::replayTick(*pb, frameAlpha); // step 5
-            auto const tick = static_cast<int64_t>(std::floor(t));
-            if (auto const rec = gLightChannel.latest(actor, tick)) {
-                on = rec->value.on;
-                brightness = rec->value.brightness; // step 5
-                // step 5: blend toward the next tick's record by the fraction of the tick that has passed.
-                auto const next = gLightChannel.latest(actor, tick + 1);
-                if (next && next->tick == tick + 1 && next->value.on == on) {
-                    float const fraction = static_cast<float>(t - std::floor(t));
-                    brightness = std::lerp(brightness, next->value.brightness, fraction);
+            if (auto const s = gLightChannel.sample(actor, playback::sdk::replayTick(*pb, frameAlpha))) {
+                on = s->prev.value.on;
+                brightness = s->prev.value.brightness; // step 5
+                // step 5: blend toward the next tick's record; alpha is how far this frame is into the tick.
+                if (s->next && s->next->value.on == on) {
+                    brightness = std::lerp(brightness, s->next->value.brightness, s->alpha);
                 }
             }
         }

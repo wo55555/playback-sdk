@@ -2,7 +2,6 @@
 
 #include "playback/sdk/testing.hpp"
 
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -107,10 +106,11 @@ void runWithFakePlayback(example::FlashlightSync& sync) {
     if (auto const s = playback::sdk::state()) {
         // A real mod passes the frame alpha its render hook receives (used during video export).
         double const renderTick = playback::sdk::replayTick(*s);
-        auto const frame = sync.stateFor(s->recordedPlayerRuntimeId, static_cast<int64_t>(std::floor(renderTick)));
+        auto const frame = example::flashlightChannel.sample(s->recordedPlayerRuntimeId, renderTick);
         std::printf("  replayTick %.2f\n", renderTick);
-        printState("frame", frame);
-        expect(stateIs(frame, true, 0.5f), "frame between ticks 6 and 7: on, dimmed");
+        printState("frame", frame ? std::optional(frame->prev.value) : std::nullopt);
+        expect(frame && stateIs(frame->prev.value, true, 0.5f), "frame between ticks 6 and 7: on, dimmed");
+        expect(frame && frame->next && !frame->next->value.on && frame->alpha == 0.5f, "next record (tick 7, off) halfway");
     } else {
         expect(false, "state() available during replay");
     }
@@ -134,7 +134,6 @@ void runWithFakePlayback(example::FlashlightSync& sync) {
 } // namespace
 
 int main() {
-    // Created at mod enable, not as another static: its constructor uses flashlightChannel.
     example::FlashlightSync sync;
     runWithoutPlayback(sync);
     runWithFakePlayback(sync);
