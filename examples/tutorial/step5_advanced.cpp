@@ -100,11 +100,12 @@ void onRenderFrame(float frameAlpha) {
         // step 4: in a replay, actors with records (the recorded player) use them; others keep live state.
         if (pb && pb->isReplayActive) {
             if (auto const s = gLightChannel.sample(actor, playback::sdk::replayTick(*pb, frameAlpha))) {
-                on = s->prev.value.on;
-                brightness = s->prev.value.brightness; // step 5
-                // step 5: blend toward the next tick's record; alpha is how far this frame is into the tick.
-                if (s->next && s->next->value.on == on) {
-                    brightness = std::lerp(brightness, s->next->value.brightness, s->alpha);
+                on = s->current.value.on;
+                brightness = s->current.value.brightness; // step 5
+                // step 5: blend from the previous tick's record, one tick behind like entities; alpha is how far
+                // this frame is into the tick.
+                if (s->previous && s->previous->value.on == on) {
+                    brightness = std::lerp(s->previous->value.brightness, brightness, s->alpha);
                 }
             }
         }

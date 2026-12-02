@@ -84,7 +84,7 @@ void onRenderFrame(float frameAlpha) {
         // step 4: in a replay, actors with records (the recorded player) use them; others keep live state.
         if (pb && pb->isReplayActive) {
             if (auto const s = gLightChannel.sample(actor, playback::sdk::replayTick(*pb, frameAlpha))) {
-                on = s->prev.value.on;
+                on = s->current.value.on;
             }
         }
         game::renderLight(actor, on);

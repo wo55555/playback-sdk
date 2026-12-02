@@ -710,13 +710,18 @@ struct ChannelCallbacks {
     std::function<void()> onReset = nullptr;
 };
 
-// Channel::sample result. prev and next point into the channel's store: they stay valid until the next
-// record delivery, reset, clearStore() or the channel's destruction, so copy what you keep.
+// Channel::sample result. During a replay the store holds records up to floor(t), so a smooth value is
+// lerp(previous ? previous->value : current.value, current.value, alpha): one tick behind, like entities.
+// current and previous point into the channel's store: they stay valid until the next record delivery,
+// reset, clearStore() or the channel's destruction, so copy what you keep.
 template <class T>
 struct Sample {
-    Record<T> const& prev; // latest record at or before floor(t)
-    Record<T> const* next; // latest record at exactly floor(t) + 1, or null
-    float alpha;           // t - floor(t), in [0, 1): blend weight toward next
+    // Latest record at or before floor(t), the same as latest(actor, floor(t)). Use it for discrete state.
+    Record<T> const& current;
+    // The record to blend from: the latest one before current, but only when current is at floor(t).
+    // Null when current is older (nothing changed during the last tick, so hold it) or is the first record.
+    Record<T> const* previous;
+    float alpha; // t - floor(t), in [0, 1)
 };
 
 enum class ChannelStatus : uint8_t {
@@ -915,7 +920,7 @@ public:
     }
 
     // Records around replay time t (e.g. replayTick(state, frameAlpha)) for interpolation. nullopt when
-    // t is negative or NaN, or the actor has no record at or before floor(t). See Sample for lifetimes.
+    // t is negative or NaN, or the actor has no record at or before floor(t). See Sample for the rules.
     std::optional<Sample<T>> sample(int64_t actorRuntimeId, double t) const {
         touch();
         auto const it = store_.find(actorRuntimeId);
@@ -930,10 +935,14 @@ public:
         if (at == records.begin()) {
             return std::nullopt;
         }
-        auto const afterNext = std::upper_bound(at, records.end(), tick + 1, byTick);
-        Record<T> const* next = afterNext != at ? &*std::prev(afterNext) : nullptr;
+        auto const current = std::prev(at);
+        Record<T> const* previous = nullptr;
+        if (current->tick == tick) {
+            auto const before = std::upper_bound(records.begin(), current, tick - 1, byTick);
+            previous = before != records.begin() ? &*std::prev(before) : nullptr;
+        }
         float const alpha = (std::min)(static_cast<float>(t - whole), std::nextafter(1.0f, 0.0f));
-        return Sample<T>{*std::prev(at), next, alpha};
+        return Sample<T>{*current, previous, alpha};
     }
 
     std::vector<Record<T>> range(int64_t actorRuntimeId, int64_t fromTick, int64_t toTick) const {

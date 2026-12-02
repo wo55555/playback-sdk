@@ -108,9 +108,9 @@ void runWithFakePlayback(example::FlashlightSync& sync) {
         double const renderTick = playback::sdk::replayTick(*s);
         auto const frame = example::flashlightChannel.sample(s->recordedPlayerRuntimeId, renderTick);
         std::printf("  replayTick %.2f\n", renderTick);
-        printState("frame", frame ? std::optional(frame->prev.value) : std::nullopt);
-        expect(frame && stateIs(frame->prev.value, true, 0.5f), "frame between ticks 6 and 7: on, dimmed");
-        expect(frame && frame->next && !frame->next->value.on && frame->alpha == 0.5f, "next record (tick 7, off) halfway");
+        printState("frame", frame ? std::optional(frame->current.value) : std::nullopt);
+        expect(frame && stateIs(frame->current.value, true, 0.5f), "frame between ticks 6 and 7: on, dimmed");
+        expect(frame && !frame->previous && frame->alpha == 0.5f, "no record at tick 6: hold, nothing to blend from");
     } else {
         expect(false, "state() available during replay");
     }

@@ -609,23 +609,80 @@ void testSample() {
     CHECK(!ch.sample(10, std::nan("")).has_value());
     CHECK(!ch.sample(20, 5.0).has_value());
 
-    auto const between = ch.sample(10, 4.25);
-    CHECK(between && between->prev.tick == 4 && between->alpha == 0.25f);
-    CHECK(between && between->next && between->next->value.count == 51);
+    auto const first = ch.sample(10, 4.25);
+    CHECK(first && first->current.tick == 4 && !first->previous && first->alpha == 0.25f);
 
+    // Duplicates at one tick: current is the last of them, previous skips back to the tick before.
     auto const onTick = ch.sample(10, 5.0);
-    CHECK(onTick && onTick->prev.value.count == 51 && !onTick->next && onTick->alpha == 0.0f);
+    CHECK(onTick && onTick->current.value.count == 51 && onTick->alpha == 0.0f);
+    CHECK(onTick && onTick->previous && onTick->previous->value.count == 40);
+    CHECK(onTick && &onTick->current == &ch.sample(10, 5.5)->current);
 
-    auto const gap = ch.sample(10, 7.5);
-    CHECK(gap && gap->prev.tick == 5 && gap->next && gap->next->tick == 8 && gap->alpha == 0.5f);
+    // Gap: nothing was recorded at floor(t), so the state did not change during that tick; hold.
+    auto const gap = ch.sample(10, 6.5);
+    CHECK(gap && gap->current.value.count == 51 && !gap->previous && gap->alpha == 0.5f);
+    auto const afterGap = ch.sample(10, 8.5);
+    CHECK(afterGap && afterGap->current.tick == 8 && afterGap->previous && afterGap->previous->value.count == 51);
 
-    auto const after = ch.sample(10, 1e30);
-    CHECK(after && after->prev.tick == 8 && !after->next && after->alpha < 1.0f);
-
+    auto const distant = ch.sample(10, 1e30);
+    CHECK(distant && distant->current.tick == 8 && !distant->previous && distant->alpha < 1.0f);
     fake.reset();
     CHECK(!ch.sample(10, 5.0).has_value());
 }
 
+void testSampleRealDeliveryOrder() {
+    TestClock::Guard clockGuard;
+    FakePlayback fake;
+    Channel<SamplePayload> ch("test:sample_order", 1);
+    fake.setRecording(true);
+    // ratio = tick at ticks 0..3, unchanged (not written) at 4 and 5, then 6 at tick 6.
+    for (int64_t const tick : {0, 1, 2, 3, 6}) {
+        fake.setCurrentTick(tick);
+        CHECK(ch.write(10, SamplePayload{false, 0, static_cast<float>(tick), "", {}}));
+    }
+    fake.setRecording(false);
+    float const stateAt[] = {0.0f, 1.0f, 2.0f, 3.0f, 3.0f, 3.0f, 6.0f, 6.0f};
+
+    auto const smooth = [&](double t) -> std::optional<float> {
+        auto const s = ch.sample(10, t);
+        if (!s) {
+            return std::nullopt;
+        }
+        float const from = s->previous ? s->previous->value.ratio : s->current.value.ratio;
+        return std::lerp(from, s->current.value.ratio, s->alpha);
+    };
+
+    fake.setReplay(true);
+    fake.setCurrentTick(0);
+    for (int64_t tick = 0; tick < 8; ++tick) {
+        fake.advanceTick();
+        // Export publishes the partial too; the frame alpha passed in must then be ignored.
+        fake.state().isExporting = (tick % 2) == 1;
+        for (float const partial : {0.0f, 0.5f}) {
+            fake.setReplayPartial(partial);
+            auto const st = state();
+            double const t = st ? replayTick(*st, 0.9f) : -1.0;
+            CHECK(t == static_cast<double>(tick) + partial);
+            auto const s = ch.sample(10, t);
+            auto const latest = ch.latest(10, tick);
+            CHECK(s && latest && s->current.tick == latest->tick && s->current.value == latest->value);
+            // Vanilla entity timeline: lerp(state[N - 1], state[N], partial) after tick N ran.
+            float const want = std::lerp(stateAt[tick == 0 ? 0 : tick - 1], stateAt[tick], partial);
+            auto const got = smooth(t);
+            CHECK(got && std::fabs(*got - want) < 1e-6f);
+        }
+        if (tick == 6) {
+            // Paused: the clock and partial stay put, so every frame shows the same value.
+            fake.setReplay(true, true);
+            fake.setReplayPartial(0.25f);
+            auto const st = state();
+            auto const a = st ? smooth(replayTick(*st)) : std::nullopt;
+            auto const b = st ? smooth(replayTick(*st, 0.75f)) : std::nullopt;
+            CHECK(a && b && *a == *b && std::fabs(*a - 3.75f) < 1e-6f);
+            fake.setReplay(true, false);
+        }
+    }
+}
 std::string readSourceFile(char const* relativePath) {
     std::ifstream in(std::string(PLAYBACK_SDK_SOURCE_DIR) + "/" + relativePath, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -1054,6 +1111,7 @@ int main() {
     testDestructionSafety();
     testCallbacksAtDefinition();
     testSample();
+    testSampleRealDeliveryOrder();
     testEmbeddedAbiMatchesAbiHeader();
 
     std::printf("playback-sdk tests: %d passed, %d failed\n", gPassed, gFailed);

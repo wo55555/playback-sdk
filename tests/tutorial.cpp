@@ -123,17 +123,25 @@ void testRecordAndReplay() {
     }
 #endif
 
-    // Replay from the start. Playback hands the recorded packets back to onFlashlightPacket tick by tick;
-    // FakePlayback delivers all mod data records at once, which latest() handles the same way.
+    // Replay from the start. Playback hands the recorded packets back to onFlashlightPacket tick by tick,
+    // and advanceTick() delivers each tick's records just before the clock moves past it, as Playback does.
     resetWorld({kReplayPlayer, kRemote});
     fake.setReplay(true);
-    fake.replayAll();
+    fake.setCurrentTick(0);
     bool remoteOn = false;
     for (int tick = 0; tick < kTicks; ++tick) {
         if (kTimeline[tick] != remoteOn) {
             remoteOn = kTimeline[tick];
             onFlashlightPacket({kRemote, remoteOn});
         }
+        fake.advanceTick();
+#if TUTORIAL_STEP >= 5
+        // Brightness fades 0.1 per tick from the switch-on at tick 3: 0.9, 0.8, 0.7, 0.6. Halfway through
+        // the frame after tick N it is halfway between N - 1 and N, one tick behind like entities.
+        float const expected[kTicks] = {1.0f, 1.0f, 1.0f, 0.9f, 0.85f, 0.75f, 0.65f, 1.0f, 1.0f, 1.0f};
+        auto const half = renderedLightAt(fake, kReplayPlayer, tick + 0.5);
+        expect(half && std::fabs(half->brightness - expected[tick]) < 1e-4f, "step 5: brightness blends between delivered records");
+#endif
         expect(isOn(renderedLightAt(fake, kRemote, tick)) == kTimeline[tick], "replay: remote light from replayed packets");
 #if TUTORIAL_STEP < 4
         expect(!isOn(renderedLightAt(fake, kReplayPlayer, tick)), "before step 4: recorded player's light stays off");
@@ -148,13 +156,6 @@ void testRecordAndReplay() {
     expect(clicks(kReplayPlayer) == 2u, "step 4: recorded player's clicks play");
 #endif
 
-#if TUTORIAL_STEP >= 5
-    // Brightness fades 0.1 per tick from the switch-on at tick 3: 0.9, 0.8, 0.7, 0.6.
-    auto const mid = renderedLightAt(fake, kReplayPlayer, 4.5);
-    expect(mid && std::fabs(mid->brightness - 0.75f) < 1e-4f, "step 5: brightness interpolated between ticks 4 and 5");
-    auto const beforeOff = renderedLightAt(fake, kReplayPlayer, 6.5);
-    expect(beforeOff && std::fabs(beforeOff->brightness - 0.6f) < 1e-4f, "step 5: no blend into a switched-off tick");
-#endif
 
     // Backward seek to tick 5: Playback resets channels, then replays packets and records up to tick 5 as catch-up.
     game::world().sounds.clear();

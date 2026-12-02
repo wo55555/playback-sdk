@@ -184,6 +184,18 @@ public:
         }
     }
 
+    // Real replay order: delivers the records written at the current replay clock tick N, then moves the
+    // clock to N + 1. Frames rendered afterwards (replayTick in [N, N + 1)) see records up to N.
+    void advanceTick(bool catchUp = false) {
+        auto const tick = state_.replayClockTick;
+        for (auto const& w : writes_) {
+            if (w.tick == tick) {
+                deliver(w.channel, w.tick, w.actor, w.channelVersion, w.bytes, catchUp);
+            }
+        }
+        setCurrentTick(tick + 1);
+    }
+
     std::vector<CapturedWrite> const& writes() const noexcept { return writes_; }
     void clearWrites() noexcept { writes_.clear(); }
     size_t registeredChannelCount() const noexcept { return channels_.size(); }
