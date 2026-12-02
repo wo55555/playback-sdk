@@ -2,7 +2,7 @@ English | [简体中文](README.zh-CN.md)
 
 # playback-sdk
 
-Header-only C++20 SDK and stable C ABI for recording and replaying custom client-mod state through Playback, a LeviLamina client mod for Minecraft Bedrock (Windows x64). Copy one header (`playback.hpp`) into your mod with nothing to link; players do not install the SDK.
+Header-only C++20 SDK and stable V1 C ABI for recording and replaying custom client-mod state and events through Playback, a LeviLamina client mod for Minecraft Bedrock (Windows x64 & Android / Linux). Vendor one generated header (`dist/playback_sdk.hpp`) into your mod with nothing to link; players do not install the SDK.
 
 ## Do you need it?
 
@@ -12,7 +12,7 @@ Check which tier fits your feature before writing any integration code.
 
 Playback records every packet the client receives, including LeviLamina custom packets, and replays them to your mod's own handlers. Vanilla-synced entity data is replayed too. You need zero SDK code for:
 
-- **Packet-synced visual state:** state carried in a custom packet and only displayed (for example, `TeamColorPacket` in [no_change_cases.cpp](examples/tutorial/no_change_cases.cpp), or TACZ other players' third-person aim pose, which replays as-is because its sync packet is recorded).
+- **Packet-synced visual state:** state carried in a custom packet and only displayed (for example, `TeamColorPacket` in [no_change_cases.cpp](examples/tutorial/no_change_cases.cpp)).
 - **Visuals derived from vanilla entity data:** effects driven by held items, sneak flags, or equipment (`renderTorchGlow` in [no_change_cases.cpp](examples/tutorial/no_change_cases.cpp)).
 - **Server-only logic:** replays never run server code; the packets and entity updates the server sent are what get recorded (`onServerPlayerJoin` in [no_change_cases.cpp](examples/tutorial/no_change_cases.cpp)).
 
@@ -26,28 +26,43 @@ if (!playback::sdk::isCatchingUp()) {
 }
 ```
 
-Still apply the state change unconditionally. Without this check, seeking a replay fast-forwards every packet up to the new position and fires all those one-shot effects at once.
+Still apply the state change unconditionally. Without this check, seeking a replay fast-forwards packets up to the target position and fires all those one-shot effects at once.
 
-### 3. Channels
+### 3. Semantic Channels (`StateChannel<T>` & `EventChannel<T>`)
 
-Use a `playback::sdk::Channel<T>` for state that exists only on the local client and is never sent over the network, such as the local player's input-driven first-person animation or a client-only flashlight toggle.
+Use channels for data that exists only on the local client and is never sent over the network:
+
+- **`playback::sdk::StateChannel<T>`** (`PLAYBACK_CHANNEL_STATE`): persistent per-actor or global state (flashlight state, first-person animation state, HUD mode). Playback automatically snapshots the latest payload per `(channel, actor)` at every replay chunk boundary and replays active state on late join. Supports `writeIfChanged()` deduplication, `latest()`, and sub-tick `sample()`.
+- **`playback::sdk::EventChannel<T>`** (`PLAYBACK_CHANNEL_EVENT`): one-shot edge-triggered effects (sounds, particles, flashes, impulses). Never snapshotted at chunk boundaries, silently drops catch-up events during seeks by default (`deliverCatchUp = false`), and keeps zero history overhead unless opted in (`retainHistory = true`).
 
 ## Quick Start
 
 ```cpp
-#include "playback.hpp"
-struct Light { bool on = false; };
-template <> struct playback::sdk::Codec<Light> {
-    static void write(Writer& w, Light const& v) { w.putBool(v.on); }
-    static bool read(Reader& r, Light& v) { v.on = r.getBool(); return r.ok(); }
+#include "playback_sdk.hpp"
+
+struct Light {
+    bool on = false;
+    bool operator==(Light const&) const = default;
 };
-playback::sdk::Channel<Light> gLight{"mymod:light", 1};
+
+template <>
+struct playback::sdk::Codec<Light> {
+    static void write(Writer& w, Light const& v) { w.boolean(v.on); }
+    static bool read(Reader& r, Light& v) { v.on = r.boolean(); return r.ok(); }
+};
+
+playback::sdk::StateChannel<Light> gLight{"mymod:light", 1};
+
 void onClientTick(int64_t localPlayer, bool liveOn) {
-    if (auto const pb = playback::sdk::state(); pb && pb->isRecording) gLight.write(localPlayer, {liveOn});
+    gLight.writeIfChanged(localPlayer, {liveOn});
 }
+
 bool renderOn(int64_t actor, bool liveOn, float frameAlpha) {
-    if (auto const pb = playback::sdk::state(); pb && pb->isReplayActive)
-        if (auto const s = gLight.sample(actor, playback::sdk::replayTick(*pb, frameAlpha))) return s->current.value.on;
+    if (auto const pb = playback::sdk::state(); pb && pb->isReplayActive()) {
+        if (auto const s = gLight.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
+            return s->current.value.on;
+        }
+    }
     return liveOn;
 }
 ```
@@ -56,10 +71,11 @@ bool renderOn(int64_t actor, bool liveOn, float frameAlpha) {
 
 ### Single header (recommended)
 
-Copy `include/playback/sdk/playback.hpp` from `https://github.com/wo55555/playback-sdk` into your mod's source tree. It embeds the C ABI verbatim, so no other file is needed for C++ mods.
+Copy `dist/playback_sdk.hpp` from `https://github.com/wo55555/playback-sdk` into your mod's source tree. It is generated from `include/playback/sdk/abi.h` and `include/playback/sdk/playback.hpp` via `scripts/generate_single_header.py`, so no other file is needed for C++ mods.
 
-- `include/playback/sdk/playback.hpp` — self-contained C++20 SDK (`playback::sdk`).
-- `include/playback/sdk/abi.h` — standalone C99/C++ C ABI header for C or FFI consumers.
+- `dist/playback_sdk.hpp` — generated standalone single-header C++20 SDK (`playback::sdk` + inlined V1 C ABI).
+- `include/playback/sdk/abi.h` — canonical C99/C++ V1 C ABI header (`PlaybackApiV1`, `playback_acquire_api`) for C or FFI consumers.
+- `include/playback/sdk/playback.hpp` — modular C++20 SDK header (includes `abi.h`).
 - `include/playback/sdk/testing.hpp` — `playback::sdk::testing::FakePlayback` for unit tests without the game.
 
 ### xmake
@@ -77,7 +93,12 @@ target("my-mod")
 
 ## Works Without Playback
 
-Players never download this SDK; it compiles directly into your mod DLL. Playback stays an optional runtime dependency resolved via `GetModuleHandleW` and `GetProcAddress`, with no C++ types or exceptions crossing the DLL boundary.
+Players never download this SDK; it compiles directly into your mod binary. Playback stays an optional runtime dependency resolved via a single exported entry point (`playback_acquire_api(PLAYBACK_API_VERSION)`):
+
+- **Windows:** `GetModuleHandleW(L"playback.dll")` + `GetProcAddress`
+- **Android / Linux:** `dlopen("libplayback.so", RTLD_NOLOAD | RTLD_LAZY)` + `dlsym`
+
+No C++ types or exceptions cross the library boundary.
 
 Declare Playback as optional in your mod's LeviLamina `manifest.json` so Playback loads first when installed, while your mod still loads when Playback is absent:
 
@@ -85,22 +106,23 @@ Declare Playback as optional in your mod's LeviLamina `manifest.json` so Playbac
 "optionalDependencies": [{ "name": "playback" }]
 ```
 
-When `playback.dll` is not loaded, every SDK call is a safe no-op:
+When Playback is not loaded, every SDK call is a safe no-op:
 
 | Call | Return value without Playback |
 | --- | --- |
-| `available()` / `isCatchingUp()` | `false` |
+| `available()` / `isRecording()` / `isReplaying()` / `isCatchingUp()` | `false` |
 | `state()` | `std::nullopt` |
-| `Channel::write()` / `Channel::hasRecords()` / `Channel::isRegistered()` | `false` |
-| `Channel::latest()` / `Channel::sample()` | `std::nullopt` |
-| `Channel::range()` | empty `std::vector` |
-| `Channel::status()` | `ChannelStatus::NotLoaded` |
+| `StateChannel::write()` / `writeIfChanged()` / `hasRecords()` / `isRegistered()` | `false` |
+| `StateChannel::latest()` / `sample()` | `std::nullopt` |
+| `StateChannel::range()` | empty `std::vector` |
+| `EventChannel::write()` / `hasHistory()` / `isRegistered()` | `false` |
+| `StateChannel::status()` / `EventChannel::status()` | `ChannelStatus::NotLoaded` |
 
 ## Documentation and Examples
 
 - [Step-by-Step Tutorial](docs/tutorial.md) — start from a plain flashlight mod and add catch-up suppression, recording, replay, interpolation, and v1-to-v2 migration step by step.
-- [Integration Guide](docs/integration.md) — lifecycle, automatic registration, callbacks, actor IDs, versioning, timing, testing, known limitations, and troubleshooting.
-- [C ABI Reference](docs/abi.md) — exported functions, struct layouts, memory lifetimes, and append-only compatibility rules for direct C or FFI consumers.
+- [Integration Guide](docs/integration.md) — `StateChannel` vs `EventChannel`, chunk baselines, late-join catch-up, SBO `Writer`/`Reader`, actor IDs, versioning, timing, testing, and troubleshooting.
+- [C ABI Reference](docs/abi.md) — `playback_acquire_api`, `PlaybackApiV1`, `PlaybackState`, `PlaybackRecord`, `PlaybackChannelDesc`, memory lifetimes, and compatibility rules for C/FFI consumers.
 - Examples: [examples/tutorial/](examples/tutorial/), [examples/flashlight/Flashlight.hpp](examples/flashlight/Flashlight.hpp), and [examples/flashlight/main.cpp](examples/flashlight/main.cpp).
 
 ## License

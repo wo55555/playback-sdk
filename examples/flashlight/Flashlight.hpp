@@ -15,6 +15,10 @@ struct FlashlightState {
     bool operator==(FlashlightState const&) const = default;
 };
 
+struct FlashlightClick {
+    bool turnedOn = false;
+};
+
 } // namespace example
 
 namespace playback::sdk {
@@ -22,14 +26,23 @@ namespace playback::sdk {
 template <>
 struct Codec<example::FlashlightState> {
     static void write(Writer& w, example::FlashlightState const& v) {
-        w.putBool(v.on);
-        w.putF32(v.intensity);
+        w.boolean(v.on);
+        w.f32(v.intensity);
     }
 
     // After a layout change, bump the channel version and use read(Reader&, T&, uint32_t) to keep old replays.
     static bool read(Reader& r, example::FlashlightState& out) {
-        out.on = r.getBool();
-        out.intensity = r.getF32();
+        out.on = r.boolean();
+        out.intensity = r.f32();
+        return r.ok();
+    }
+};
+
+template <>
+struct Codec<example::FlashlightClick> {
+    static void write(Writer& w, example::FlashlightClick const& v) { w.boolean(v.turnedOn); }
+    static bool read(Reader& r, example::FlashlightClick& out) {
+        out.turnedOn = r.boolean();
         return r.ok();
     }
 };
@@ -40,45 +53,39 @@ namespace example {
 
 inline uint32_t clicksPlayed = 0;
 
-inline void playClickOnToggle(playback::sdk::Record<FlashlightState> const& rec);
+// StateChannel snapshots latest state per actor at replay chunk boundaries and restores on late join.
+inline playback::sdk::StateChannel<FlashlightState> flashlightChannel{"example:flashlight", 1};
 
-// Static is fine: the channel registers itself on first use and is safe at process exit and mod unload.
-// Callbacks given here are only stored, so they are safe during static initialization too.
-inline playback::sdk::Channel<FlashlightState> flashlightChannel{"example:flashlight", 1, {.onRecord = playClickOnToggle}};
-
-inline void playClickOnToggle(playback::sdk::Record<FlashlightState> const& rec) {
-    // Catch-up records rebuild state after a seek; playing one-shot effects for them would
-    // fire every click between the old and new position at once.
-    if (rec.catchUp) {
-        return;
+// EventChannel is for one-shot edge-triggered effects; deliverCatchUp defaults to false so seeks stay silent.
+inline playback::sdk::EventChannel<FlashlightClick> clickChannel{
+    "example:flashlight_click",
+    1,
+    {
+        .onEvent = [](playback::sdk::Record<FlashlightClick> const& rec) {
+            ++clicksPlayed;
+            std::printf(
+                "  [sound] click (actor %lld, %s)\n",
+                static_cast<long long>(rec.actor),
+                rec.value.turnedOn ? "on" : "off"
+            );
+        },
     }
-    auto const prev = flashlightChannel.latest(rec.actor, rec.tick - 1);
-    if (prev && prev->value.on != rec.value.on) {
-        ++clicksPlayed;
-        std::printf("  [sound] click (actor %lld, %s)\n", static_cast<long long>(rec.actor), rec.value.on ? "on" : "off");
-    }
-}
+};
 
-// Records the local player's flashlight and restores it for any actor during replay. Client thread only.
+// Records the local player's flashlight state (on change) and toggle clicks, and restores state during replay.
 class FlashlightSync {
 public:
-
     // Call every client tick, not only while recording.
     void tick(int64_t playerActorId, FlashlightState const& live) {
-        // state() also registers the channel, so calling tick() from world join on means records arrive in replays.
-        // Without Playback it returns nullopt and everything below is a no-op.
-        auto const current = playback::sdk::state();
-        bool const recording = current && current->isRecording;
-        if (recording && !wasRecording_) {
-            lastWritten_.reset();
+        // writeIfChanged() automatically registers channels, deduplicates unchanged ticks,
+        // and resets its cache when recording stops.
+        bool const prevOn = lastLiveOn_.value_or(live.on);
+        if (flashlightChannel.writeIfChanged(playerActorId, live)) {
+            if (lastLiveOn_.has_value() && prevOn != live.on) {
+                clickChannel.write(playerActorId, FlashlightClick{live.on});
+            }
         }
-        wasRecording_ = recording;
-        if (!recording || lastWritten_ == live) {
-            return;
-        }
-        if (flashlightChannel.write(playerActorId, live)) {
-            lastWritten_ = live;
-        }
+        lastLiveOn_ = live.on;
     }
 
     // State to render for an actor at a replay tick; nullopt means "no recorded data, use live state".
@@ -94,8 +101,7 @@ public:
     playback::sdk::ChannelStatus status() const noexcept { return flashlightChannel.status(); }
 
 private:
-    std::optional<FlashlightState> lastWritten_{};
-    bool wasRecording_ = false;
+    std::optional<bool> lastLiveOn_{};
 };
 
 } // namespace example

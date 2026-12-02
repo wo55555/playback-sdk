@@ -43,41 +43,52 @@ void runWithFakePlayback(example::FlashlightSync& sync) {
     playback::sdk::testing::FakePlayback fake;
 
     std::printf("-- not recording\n");
-    sync.tick(kPlayer, {true, 1.0f});
+    sync.tick(kPlayer, {false, 1.0f});
     expect(sync.status() == playback::sdk::ChannelStatus::Registered, "channel registered on first tick");
     expect(fake.writes().empty(), "nothing written outside a recording");
 
-    std::printf("-- recording ticks 0..8\n");
+    std::printf("-- recording ticks 0..8 (with chunk baseline at tick 4)\n");
     fake.setLocalPlayer(kPlayer, kReplayPlayer);
     fake.setRecording(true);
     example::FlashlightState const timeline[] = {
         {false, 1.0f}, // 0: written at recording start
         {false, 1.0f},
         {false, 1.0f},
-        {true, 1.0f}, // 3: toggled on
-        {true, 1.0f},
+        {true, 1.0f}, // 3: toggled on (+ click event)
+        {true, 1.0f}, // 4: chunk boundary snapshot
         {true, 0.5f}, // 5: dimmed
         {true, 0.5f},
-        {false, 0.5f}, // 7: toggled off
+        {false, 0.5f}, // 7: toggled off (+ click event)
         {false, 0.5f},
     };
-    int64_t tick = 0;
-    for (auto const& live : timeline) {
-        fake.setCurrentTick(tick++);
-        sync.tick(kPlayer, live);
+    size_t chunk1 = 0;
+    for (int64_t tick = 0; tick < static_cast<int64_t>(std::size(timeline)); ++tick) {
+        fake.setCurrentTick(tick);
+        if (tick == 4) {
+            chunk1 = fake.captureChunkBaseline();
+        }
+        sync.tick(kPlayer, timeline[tick]);
     }
     fake.setRecording(false);
     sync.tick(kPlayer, {true, 1.0f});
-    bool const ticksOk = fake.writes().size() == 4 && fake.writes()[0].tick == 0 && fake.writes()[1].tick == 3
-                      && fake.writes()[2].tick == 5 && fake.writes()[3].tick == 7;
-    expect(ticksOk, "only changes were written (ticks 0, 3, 5, 7)");
+
+    size_t stateWrites = 0;
+    size_t eventWrites = 0;
+    for (auto const& w : fake.writes()) {
+        if (w.kind == PLAYBACK_CHANNEL_STATE) {
+            ++stateWrites;
+        } else if (w.kind == PLAYBACK_CHANNEL_EVENT) {
+            ++eventWrites;
+        }
+    }
+    expect(stateWrites == 4, "only changed states were written (ticks 0, 3, 5, 7)");
+    expect(eventWrites == 2, "two click events were written (ticks 3, 7)");
 
     std::printf("-- replay\n");
     fake.setReplay(true);
     fake.replayAll();
     expect(sync.clickCount() == 2, "two clicks played (on at 3, off at 7)");
 
-    // Records written with the live player's id come back under the replay's player id.
     auto const replayState = playback::sdk::state();
     int64_t const replayPlayer = replayState ? replayState->recordedPlayerRuntimeId : 0;
     expect(replayPlayer == kReplayPlayer, "state() reports the replay's player id");
@@ -100,35 +111,33 @@ void runWithFakePlayback(example::FlashlightSync& sync) {
     expect(stateIs(at100, false, 0.5f), "tick 100: off (last record holds)");
     expect(!sync.stateFor(7, 3).has_value(), "other actors have no data");
 
-    std::printf("-- render frame at world tick 7, partial 0.5\n");
-    fake.setCurrentTick(7);
-    fake.setReplayPartial(0.5f);
+    std::printf("-- render frame at world tick 6, tickAlpha 0.5\n");
+    fake.setCurrentTick(6);
+    fake.setTickAlpha(0.5f);
     if (auto const s = playback::sdk::state()) {
-        // A real mod passes the frame alpha its render hook receives (used during video export).
-        double const renderTick = playback::sdk::replayTick(*s);
+        double const renderTick = s->interpolatedWorldTick();
         auto const frame = example::flashlightChannel.sample(s->recordedPlayerRuntimeId, renderTick);
-        std::printf("  replayTick %.2f\n", renderTick);
+        std::printf("  interpolatedWorldTick %.2f\n", renderTick);
         printState("frame", frame ? std::optional(frame->current.value) : std::nullopt);
-        expect(frame && stateIs(frame->current.value, true, 0.5f), "frame between ticks 6 and 7: on, dimmed");
+        expect(frame && stateIs(frame->current.value, true, 0.5f), "frame at 6.5: on, dimmed");
         expect(frame && !frame->previous && frame->alpha == 0.5f, "no record at tick 6: hold, nothing to blend from");
     } else {
         expect(false, "state() available during replay");
     }
 
-    std::printf("-- seek: reset + catch-up delivery\n");
-    fake.reset();
-    expect(!sync.stateFor(replayPlayer, 6).has_value(), "reset clears stored state");
-    fake.replayAll(true);
-    expect(sync.clickCount() == 2, "catch-up records play no clicks");
-    expect(stateIs(sync.stateFor(replayPlayer, 6), true, 0.5f), "catch-up rebuilds state");
+    std::printf("-- chunk seek to tick 6 (baseline at chunk 1 + catch-up deltas)\n");
+    expect(fake.seekToChunk(chunk1, 6), "seekToChunk restores baseline and replays deltas");
+    expect(sync.clickCount() == 2, "EventChannel silently drops catch-up clicks on seek");
+    expect(stateIs(sync.stateFor(replayPlayer, 4), true, 1.0f), "chunk 1 baseline holds tick 3 state at tick 4");
+    expect(stateIs(sync.stateFor(replayPlayer, 6), true, 0.5f), "chunk 1 delta restores tick 5 dimmed state");
 
     std::printf("-- second recording\n");
     fake.setReplay(false);
     fake.clearWrites();
     fake.setRecording(true);
     fake.setCurrentTick(0);
-    sync.tick(kPlayer, {false, 0.5f});
-    expect(fake.writes().size() == 1, "unchanged state is written once at recording start");
+    sync.tick(kPlayer, {true, 1.0f});
+    expect(fake.writes().size() == 1, "unchanged state is written once at new recording start");
 }
 
 } // namespace

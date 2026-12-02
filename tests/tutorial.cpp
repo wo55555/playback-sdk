@@ -1,9 +1,9 @@
 // Checks the replay effect each tutorial step claims. Built once per step with TUTORIAL_STEP=N and
-// linked with that step's file from examples/tutorial.
+// linked with that step's file from examples/tutorial (which compiles against dist/playback_sdk.hpp).
 
 #include "game.hpp"
-#include "playback.hpp"
-#include "testing.hpp"
+#include "playback_sdk.hpp"
+#include "playback/sdk/testing.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -66,10 +66,10 @@ std::optional<game::RenderedLight> renderedLight(game::ActorId actor) {
     return std::nullopt;
 }
 
-// Replay time t: replayTick() returns t for clock tick floor(t) + 1 and partial t - floor(t).
+// Replay time t: State::interpolatedWorldTick() returns t for worldTick = floor(t) and tickAlpha = t - floor(t).
 std::optional<game::RenderedLight> renderedLightAt(FakePlayback& fake, game::ActorId actor, double t) {
-    fake.setCurrentTick(static_cast<int64_t>(std::floor(t)) + 1);
-    fake.setReplayPartial(static_cast<float>(t - std::floor(t)));
+    fake.setCurrentTick(static_cast<int64_t>(std::floor(t)));
+    fake.setTickAlpha(static_cast<float>(t - std::floor(t)));
     return renderedLight(actor);
 }
 
@@ -116,18 +116,19 @@ void testRecordAndReplay() {
     expect(writes.size() == static_cast<size_t>(kTicks), "step 3: one record per recorded tick");
     for (size_t i = 0; i < writes.size(); ++i) {
         playback::sdk::Reader r(writes[i].bytes.data(), writes[i].bytes.size());
-        bool const on = r.getBool();
-        // Playback files the local player's records under the recorded player's replay entity.
-        expect(writes[i].tick == static_cast<int64_t>(i) && writes[i].actor == kReplayPlayer, "step 3: written for the local player each tick");
+        bool const on = r.boolean();
+        expect(
+            writes[i].tick == static_cast<int64_t>(i) && writes[i].actor == kReplayPlayer,
+            "step 3: written for the local player each tick"
+        );
         expect(r.ok() && on == kTimeline[i], "step 3: record holds the light at that tick");
     }
 #endif
 
-    // Replay from the start. Playback hands the recorded packets back to onFlashlightPacket tick by tick,
-    // and advanceTick() delivers each tick's records just before the clock moves past it, as Playback does.
+    // Replay from the start. advanceTick() advances worldTick from -1 -> 0..9 and delivers each tick's records.
     resetWorld({kReplayPlayer, kRemote});
     fake.setReplay(true);
-    fake.setCurrentTick(0);
+    fake.setCurrentTick(-1);
     bool remoteOn = false;
     for (int tick = 0; tick < kTicks; ++tick) {
         if (kTimeline[tick] != remoteOn) {
@@ -136,17 +137,23 @@ void testRecordAndReplay() {
         }
         fake.advanceTick();
 #if TUTORIAL_STEP >= 5
-        // Brightness fades 0.1 per tick from the switch-on at tick 3: 0.9, 0.8, 0.7, 0.6. Halfway through
-        // the frame after tick N it is halfway between N - 1 and N, one tick behind like entities.
+        // Brightness fades 0.1 per tick from switch-on at tick 3: 0.9, 0.8, 0.7, 0.6.
+        // At tick + 0.5, sample blends halfway between tick - 1 and tick.
         float const expected[kTicks] = {1.0f, 1.0f, 1.0f, 0.9f, 0.85f, 0.75f, 0.65f, 1.0f, 1.0f, 1.0f};
         auto const half = renderedLightAt(fake, kReplayPlayer, tick + 0.5);
-        expect(half && std::fabs(half->brightness - expected[tick]) < 1e-4f, "step 5: brightness blends between delivered records");
+        expect(
+            half && std::fabs(half->brightness - expected[tick]) < 1e-4f,
+            "step 5: brightness blends between delivered records"
+        );
 #endif
         expect(isOn(renderedLightAt(fake, kRemote, tick)) == kTimeline[tick], "replay: remote light from replayed packets");
 #if TUTORIAL_STEP < 4
         expect(!isOn(renderedLightAt(fake, kReplayPlayer, tick)), "before step 4: recorded player's light stays off");
 #else
-        expect(isOn(renderedLightAt(fake, kReplayPlayer, tick)) == kTimeline[tick], "step 4: recorded player's light matches the recording");
+        expect(
+            isOn(renderedLightAt(fake, kReplayPlayer, tick)) == kTimeline[tick],
+            "step 4: recorded player's light matches the recording"
+        );
 #endif
     }
     expect(clicks(kRemote) == 2u, "replay: remote clicks play");
@@ -156,14 +163,13 @@ void testRecordAndReplay() {
     expect(clicks(kReplayPlayer) == 2u, "step 4: recorded player's clicks play");
 #endif
 
-
     // Backward seek to tick 5: Playback resets channels, then replays packets and records up to tick 5 as catch-up.
     game::world().sounds.clear();
     fake.reset();
 #if TUTORIAL_STEP >= 4
     expect(!isOn(renderedLightAt(fake, kReplayPlayer, 5)), "step 4: reset drops the old records");
 #endif
-    fake.state().isCatchingUp = true;
+    fake.setCatchingUp(true);
     remoteOn = false;
     for (int tick = 0; tick <= 5; ++tick) {
         if (kTimeline[tick] != remoteOn) {
@@ -172,7 +178,7 @@ void testRecordAndReplay() {
         }
     }
     fake.replayAll(true);
-    fake.state().isCatchingUp = false;
+    fake.setCatchingUp(false);
     expect(isOn(renderedLightAt(fake, kRemote, 5)), "seek: catch-up packets rebuild the remote light");
 #if TUTORIAL_STEP < 2
     expect(clicks(kRemote) == 1u, "before step 2: catch-up packets click");
@@ -189,8 +195,11 @@ void testRecordAndReplay() {
     // Same FakePlayback: the static channel stays registered with the instance it first registered with.
     fake.reset();
     playback::sdk::Writer v1;
-    v1.putBool(true);
-    expect(fake.deliver("flashlight:light", 2, kReplayPlayer, 1, std::span<uint8_t const>(v1.data())), "step 5: v1 record delivered");
+    v1.boolean(true);
+    expect(
+        fake.deliver("flashlight:light", 2, kReplayPlayer, 1, v1.view()),
+        "step 5: v1 record delivered"
+    );
     auto const light = renderedLightAt(fake, kReplayPlayer, 2);
     expect(light && light->on && light->brightness == 1.0f, "step 5: v1 record reads as on at full brightness");
 #endif

@@ -1,114 +1,8 @@
 #pragma once
+#ifndef PLAYBACK_SDK_HPP
+#define PLAYBACK_SDK_HPP
 
-// Verbatim copy of abi.h so this header can be vendored on its own; tests check the two stay identical.
-// <abi.h>
-#ifndef PLAYBACK_COMPAT_API_H
-#define PLAYBACK_COMPAT_API_H
-
-#ifdef __cplusplus
-#include <cstdint>
-#else
-#include <stdbool.h>
-#include <stdint.h>
-#endif
-
-#if defined(_WIN32)
-#ifdef PLAYBACK_COMPAT_API_EXPORTS
-#define PLAYBACK_COMPAT_API __declspec(dllexport)
-#else
-#define PLAYBACK_COMPAT_API
-#endif
-#else
-#define PLAYBACK_COMPAT_API
-#endif
-
-#define PLAYBACK_COMPAT_API_VERSION 1u
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-typedef struct PlaybackCompatState {
-    uint32_t structSize;
-    uint32_t apiVersion;
-    uint8_t  isRecording;
-    uint8_t  isRecordingPaused;
-    uint8_t  isReplayActive;
-    uint8_t  isReplayPaused;
-    uint8_t  isExporting;
-    uint8_t  isPreviewing;
-    uint8_t  isFirstPersonFollow;
-    uint8_t  isThirdPersonFollow;
-    uint8_t  isFreecam;
-    uint8_t  shouldShowModHud;
-    uint8_t  isHideHudActive;
-    uint8_t  hasReplayPartial;
-    uint8_t  reserved0[4];
-    int32_t  currentTick;
-    int32_t  totalTicks;
-    float    replaySpeed;
-    float    replayPartial;
-    double   replayTimeSeconds;
-    int64_t  followedActorRuntimeId;
-    int64_t  recordedPlayerRuntimeId;
-    uint64_t seekGeneration;
-    int64_t  replayClockTick;
-    // Set while Playback fast-forwards recorded packets and records to reach a seek target. Code running now
-    // rebuilds state; skip one-shot effects such as sounds, particles and screens.
-    uint8_t  isCatchingUp;
-    uint8_t  reserved1[7];
-} PlaybackCompatState;
-
-PLAYBACK_COMPAT_API uint32_t playback_get_compat_api_version(void);
-PLAYBACK_COMPAT_API bool     playback_get_compat_state(PlaybackCompatState* outState);
-
-// Mod data channels let a mod store its own client-side state in a recording and receive it again on replay.
-// All functions and callbacks run on the client thread.
-
-#define PLAYBACK_MOD_DATA_MAX_NAME_LENGTH 64u
-#define PLAYBACK_MOD_DATA_MAX_RECORD_SIZE 16384u
-
-// Set while Playback replays records to rebuild state for a seek; skip one-shot effects such as sounds.
-#define PLAYBACK_MOD_DATA_FLAG_CATCH_UP 0x1u
-
-typedef struct PlaybackModDataRecord {
-    uint32_t structSize;
-    uint32_t flags;
-    int64_t  tick;
-    // Runtime id in the replay level. Records written for the recording player carry recordedPlayerRuntimeId.
-    int64_t        actorRuntimeId;
-    uint32_t       channelVersion;
-    uint32_t       size;
-    uint8_t const* data;
-} PlaybackModDataRecord;
-
-typedef void (*PlaybackModDataRecordFn)(void* userData, PlaybackModDataRecord const* record);
-// Previously delivered records no longer apply: the replay started, stopped, or is about to be rebuilt from tick 0.
-typedef void (*PlaybackModDataResetFn)(void* userData);
-
-typedef struct PlaybackModDataCallbacks {
-    uint32_t                structSize;
-    uint32_t                reserved0;
-    void*                   userData;
-    PlaybackModDataRecordFn onRecord;
-    PlaybackModDataResetFn  onReset;
-} PlaybackModDataCallbacks;
-
-// Returns a non-zero handle, or 0 when the name is empty, too long, or already registered.
-PLAYBACK_COMPAT_API uint32_t
-playback_compat_register_channel(char const* name, uint32_t version, PlaybackModDataCallbacks const* callbacks);
-PLAYBACK_COMPAT_API void playback_compat_unregister_channel(uint32_t channel);
-// Appends a record to the current recorded tick. Pass the live runtime id of the actor the data belongs to, or 0.
-// Returns false when nothing is recording, recording is paused, or the record is too large.
-PLAYBACK_COMPAT_API bool
-playback_compat_write(uint32_t channel, int64_t actorRuntimeId, void const* data, uint32_t size);
-
-#ifdef __cplusplus
-}
-#endif
-
-#endif // PLAYBACK_COMPAT_API_H
-// </abi.h>
+#include "abi.h"
 
 #include <algorithm>
 #include <bit>
@@ -138,19 +32,16 @@ playback_compat_write(uint32_t channel, int64_t actorRuntimeId, void const* data
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#elif defined(__ANDROID__) || defined(__linux__)
+#include <dlfcn.h>
 #endif
 
-// All SDK functions and callbacks must be used on the Minecraft client thread only.
+// Playback SDK v1 (C++20).
+// State queries (available(), state(), isRecording(), isReplaying(), isCatchingUp()) are thread-safe once
+// Playback is resolved; channel registration, writing, and callbacks run on the Minecraft client thread.
 namespace playback::sdk {
 
 namespace detail {
-
-struct Api {
-    decltype(&playback_get_compat_state) getState = nullptr;
-    decltype(&playback_compat_register_channel) registerChannel = nullptr;
-    decltype(&playback_compat_unregister_channel) unregisterChannel = nullptr;
-    decltype(&playback_compat_write) write = nullptr;
-};
 
 enum class ApiPresence : uint8_t {
     NotLoaded,
@@ -160,15 +51,24 @@ enum class ApiPresence : uint8_t {
 
 struct ResolvedApi {
     ApiPresence presence = ApiPresence::NotLoaded;
-    Api api{};
+    PlaybackApiV1 const* api = nullptr;
 };
 
-inline Api const*& apiOverrideSlot() noexcept {
-    static Api const* slot = nullptr;
+inline bool isValidApiV1(PlaybackApiV1 const* api) noexcept {
+    return api != nullptr
+        && api->apiVersion == PLAYBACK_API_VERSION
+        && api->structSize >= sizeof(PlaybackApiV1)
+        && api->getState != nullptr
+        && api->registerChannel != nullptr
+        && api->unregisterChannel != nullptr
+        && api->writeRecord != nullptr;
+}
+
+inline PlaybackApiV1 const*& apiOverrideSlot() noexcept {
+    static PlaybackApiV1 const* slot = nullptr;
     return slot;
 }
 
-// Replaces playback.dll lookup for in-process testing; pass nullptr to restore default resolution.
 inline uint64_t& apiGenerationSlot() noexcept {
     static uint64_t generation = 0;
     return generation;
@@ -179,22 +79,26 @@ inline uint64_t apiGeneration() noexcept {
     return apiGenerationSlot();
 }
 
-inline void setApiOverride(Api const* api) noexcept {
+// Replaces playback library lookup for in-process testing; pass nullptr to restore default resolution.
+inline void setApiOverride(PlaybackApiV1 const* api) noexcept {
     apiOverrideSlot() = api;
     ++apiGenerationSlot();
 }
 
-inline Api const* apiOverride() noexcept {
+inline PlaybackApiV1 const* apiOverride() noexcept {
     return apiOverrideSlot();
 }
 
 inline ResolvedApi resolveApi() noexcept {
-    if (Api const* ov = apiOverrideSlot()) {
-        if (!ov->getState && !ov->registerChannel && !ov->unregisterChannel && !ov->write) {
+    if (PlaybackApiV1 const* ov = apiOverrideSlot()) {
+        if (ov->structSize == 0 && ov->apiVersion == 0 && !ov->getState && !ov->registerChannel
+            && !ov->unregisterChannel && !ov->writeRecord) {
             return {};
         }
-        bool const ready = ov->getState && ov->registerChannel && ov->unregisterChannel && ov->write;
-        return {ready ? ApiPresence::Ready : ApiPresence::Unsupported, *ov};
+        if (isValidApiV1(ov)) {
+            return {ApiPresence::Ready, ov};
+        }
+        return {ApiPresence::Unsupported, nullptr};
     }
 
     static bool resolved = false;
@@ -203,22 +107,27 @@ inline ResolvedApi resolveApi() noexcept {
         return cached;
     }
 
+    using AcquireFn = PlaybackApiV1 const* (*)(uint32_t);
+
 #if defined(_WIN32)
     HMODULE const mod = ::GetModuleHandleW(L"playback.dll");
     if (!mod) {
         return {};
     }
-    auto lookup = [mod]<class Fn>(Fn& out, char const* symbol) noexcept {
-        out = reinterpret_cast<Fn>(::GetProcAddress(mod, symbol));
-    };
-    Api found{};
-    lookup(found.getState, "playback_get_compat_state");
-    lookup(found.registerChannel, "playback_compat_register_channel");
-    lookup(found.unregisterChannel, "playback_compat_unregister_channel");
-    lookup(found.write, "playback_compat_write");
-
-    bool const ready = found.getState && found.registerChannel && found.unregisterChannel && found.write;
-    cached = {ready ? ApiPresence::Ready : ApiPresence::Unsupported, found};
+    auto const acquire = reinterpret_cast<AcquireFn>(::GetProcAddress(mod, "playback_acquire_api"));
+    PlaybackApiV1 const* const api = acquire ? acquire(PLAYBACK_API_VERSION) : nullptr;
+    cached = isValidApiV1(api) ? ResolvedApi{ApiPresence::Ready, api} : ResolvedApi{ApiPresence::Unsupported, nullptr};
+    resolved = true;
+    return cached;
+#elif defined(__ANDROID__) || defined(__linux__)
+    void* const handle = ::dlopen("libplayback.so", RTLD_NOLOAD | RTLD_LAZY);
+    if (!handle) {
+        return {};
+    }
+    auto const acquire = reinterpret_cast<AcquireFn>(::dlsym(handle, "playback_acquire_api"));
+    PlaybackApiV1 const* const api = acquire ? acquire(PLAYBACK_API_VERSION) : nullptr;
+    ::dlclose(handle);
+    cached = isValidApiV1(api) ? ResolvedApi{ApiPresence::Ready, api} : ResolvedApi{ApiPresence::Unsupported, nullptr};
     resolved = true;
     return cached;
 #else
@@ -245,7 +154,7 @@ inline Clock::time_point now() noexcept {
     return Clock::now();
 }
 
-// Checks made before calling into playback.dll from a destructor; overridable for in-process testing.
+// Checks made before calling into Playback from a destructor; overridable for in-process testing.
 struct RuntimeHooks {
     bool (*shutdownInProgress)() noexcept = nullptr;
     bool (*playbackLoaded)() noexcept = nullptr;
@@ -264,7 +173,7 @@ inline RuntimeHooks const* runtimeHooksOverride() noexcept {
     return runtimeHooksSlot();
 }
 
-// True while the process exits (DLL_PROCESS_DETACH from ExitProcess), as opposed to a FreeLibrary unload.
+// True while the process exits (DLL_PROCESS_DETACH from ExitProcess), as opposed to a dynamic unload.
 inline bool processShuttingDown() noexcept {
     if (auto const* hooks = runtimeHooksSlot(); hooks && hooks->shutdownInProgress) {
         return hooks->shutdownInProgress();
@@ -290,6 +199,13 @@ inline bool playbackLoaded() noexcept {
     }
 #if defined(_WIN32)
     return ::GetModuleHandleW(L"playback.dll") != nullptr;
+#elif defined(__ANDROID__) || defined(__linux__)
+    void* const handle = ::dlopen("libplayback.so", RTLD_NOLOAD | RTLD_LAZY);
+    if (handle) {
+        ::dlclose(handle);
+        return true;
+    }
+    return false;
 #else
     return false;
 #endif
@@ -299,8 +215,8 @@ inline bool canCallPlayback() noexcept {
     return !processShuttingDown() && playbackLoaded();
 }
 
-// Every live Channel in this module, so state() can register them without the mod asking.
-// Linking only touches pointers, which keeps static Channel construction safe inside DllMain.
+// Intrusive list of every live channel in this module so state() can register them lazily.
+// Linking only touches pointers, keeping static channel construction safe inside DllMain / static init.
 class ChannelBase {
 public:
     ChannelBase(ChannelBase const&) = delete;
@@ -348,216 +264,277 @@ inline void registerPendingChannels() noexcept {
     }
 }
 
+struct EmptyCache {};
+
 } // namespace detail
+
+enum class CameraMode : uint32_t {
+    None = PLAYBACK_CAMERA_NONE,
+    Freecam = PLAYBACK_CAMERA_FREECAM,
+    FirstPerson = PLAYBACK_CAMERA_FIRST_PERSON,
+    ThirdPerson = PLAYBACK_CAMERA_THIRD_PERSON,
+};
 
 struct State {
     uint32_t apiVersion = 0;
-    bool isRecording = false;
-    bool isRecordingPaused = false;
-    bool isReplayActive = false;
-    bool isReplayPaused = false;
-    bool isExporting = false;
-    bool isPreviewing = false;
-    bool isFirstPersonFollow = false;
-    bool isThirdPersonFollow = false;
-    bool isFreecam = false;
-    bool shouldShowModHud = false;
-    bool isHideHudActive = false;
-    bool hasReplayPartial = false;
-    // Editor playhead; may jump ahead to a pending seek target.
-    int32_t currentTick = 0;
+    uint32_t flags = 0;
+    CameraMode cameraMode = CameraMode::None;
+    int32_t playheadTick = 0;
     int32_t totalTicks = 0;
     float replaySpeed = 0.0f;
-    float replayPartial = 0.0f;
-    // Playhead time; not smooth during export.
+    float tickAlpha = 0.0f;
     double replayTimeSeconds = 0.0;
+    int64_t worldTick = 0;
     int64_t followedActorRuntimeId = 0;
     int64_t recordedPlayerRuntimeId = 0;
     uint64_t seekGeneration = 0;
-    // World tick; pair with replayPartial.
-    int64_t replayClockTick = 0;
-    // Playback is fast-forwarding to a seek target; skip one-shot effects. False on Playback builds without it.
-    bool isCatchingUp = false;
+
+    bool isRecording() const noexcept { return (flags & PLAYBACK_STATE_RECORDING) != 0; }
+    bool isRecordingPaused() const noexcept { return (flags & PLAYBACK_STATE_RECORDING_PAUSED) != 0; }
+    bool isReplayActive() const noexcept { return (flags & PLAYBACK_STATE_REPLAY_ACTIVE) != 0; }
+    bool isReplayPaused() const noexcept { return (flags & PLAYBACK_STATE_REPLAY_PAUSED) != 0; }
+    bool isExporting() const noexcept { return (flags & PLAYBACK_STATE_EXPORTING) != 0; }
+    bool isPreviewing() const noexcept { return (flags & PLAYBACK_STATE_PREVIEWING) != 0; }
+    bool shouldShowModHud() const noexcept { return (flags & PLAYBACK_STATE_SHOW_MOD_HUD) != 0; }
+    bool isHideHudActive() const noexcept { return (flags & PLAYBACK_STATE_HIDE_HUD_ACTIVE) != 0; }
+    bool hasTickAlpha() const noexcept { return (flags & PLAYBACK_STATE_HAS_TICK_ALPHA) != 0; }
+    bool isCatchingUp() const noexcept { return (flags & PLAYBACK_STATE_CATCHING_UP) != 0; }
+
+    bool isFreecam() const noexcept { return cameraMode == CameraMode::Freecam; }
+    bool isFirstPerson() const noexcept { return cameraMode == CameraMode::FirstPerson; }
+    bool isThirdPerson() const noexcept { return cameraMode == CameraMode::ThirdPerson; }
+
+    double interpolatedWorldTick(float fallbackAlpha = 0.0f) const noexcept {
+        float const rawAlpha = hasTickAlpha() ? tickAlpha : fallbackAlpha;
+        double const alpha = std::isnan(rawAlpha) ? 0.0 : static_cast<double>(std::clamp(rawAlpha, 0.0f, 1.0f));
+        return static_cast<double>(worldTick) + alpha;
+    }
 };
 
 inline bool available() noexcept {
-    return detail::resolveApi().api.getState != nullptr;
+    auto const resolved = detail::resolveApi();
+    return resolved.presence == detail::ApiPresence::Ready && resolved.api != nullptr;
 }
 
-// Call on the client thread, including render hooks that run on it; not from render worker threads.
-// Also registers this module's channels that are not registered yet (rate-limited).
+// Queries Playback state and lazily registers any pending channels (rate-limited).
+// Returns std::nullopt when Playback is not loaded or unsupported.
 inline std::optional<State> state() noexcept {
     detail::registerPendingChannels();
     auto const resolved = detail::resolveApi();
-    if (!resolved.api.getState) {
+    if (resolved.presence != detail::ApiPresence::Ready || !resolved.api) {
         return std::nullopt;
     }
-    PlaybackCompatState raw{};
-    raw.structSize = static_cast<uint32_t>(sizeof(PlaybackCompatState));
-    if (!resolved.api.getState(&raw)) {
+    PlaybackState raw{};
+    raw.structSize = static_cast<uint32_t>(sizeof(PlaybackState));
+    if (!resolved.api->getState(&raw)) {
         return std::nullopt;
     }
+    uint32_t const written = raw.structSize;
+    auto hasField = [written](size_t endOffset) noexcept { return endOffset <= written; };
+
     State s{};
-    s.apiVersion = raw.apiVersion;
-    s.isRecording = raw.isRecording != 0;
-    s.isRecordingPaused = raw.isRecordingPaused != 0;
-    s.isReplayActive = raw.isReplayActive != 0;
-    s.isReplayPaused = raw.isReplayPaused != 0;
-    s.isExporting = raw.isExporting != 0;
-    s.isPreviewing = raw.isPreviewing != 0;
-    s.isFirstPersonFollow = raw.isFirstPersonFollow != 0;
-    s.isThirdPersonFollow = raw.isThirdPersonFollow != 0;
-    s.isFreecam = raw.isFreecam != 0;
-    s.shouldShowModHud = raw.shouldShowModHud != 0;
-    s.isHideHudActive = raw.isHideHudActive != 0;
-    s.hasReplayPartial = raw.hasReplayPartial != 0;
-    s.currentTick = raw.currentTick;
-    s.totalTicks = raw.totalTicks;
-    s.replaySpeed = raw.replaySpeed;
-    s.replayPartial = raw.replayPartial;
-    s.replayTimeSeconds = raw.replayTimeSeconds;
-    s.followedActorRuntimeId = raw.followedActorRuntimeId;
-    s.recordedPlayerRuntimeId = raw.recordedPlayerRuntimeId;
-    s.seekGeneration = raw.seekGeneration;
-    s.replayClockTick = raw.replayClockTick;
-    // Older Playback builds report a smaller structSize and do not write fields past it.
-    if (offsetof(PlaybackCompatState, isCatchingUp) + 1 <= raw.structSize) {
-        s.isCatchingUp = raw.isCatchingUp != 0;
+    if (hasField(offsetof(PlaybackState, apiVersion) + sizeof(raw.apiVersion))) {
+        s.apiVersion = raw.apiVersion;
+    }
+    if (hasField(offsetof(PlaybackState, flags) + sizeof(raw.flags))) {
+        s.flags = raw.flags;
+    }
+    if (hasField(offsetof(PlaybackState, cameraMode) + sizeof(raw.cameraMode))) {
+        s.cameraMode = raw.cameraMode <= PLAYBACK_CAMERA_THIRD_PERSON
+            ? static_cast<CameraMode>(raw.cameraMode)
+            : CameraMode::None;
+    }
+    if (hasField(offsetof(PlaybackState, playheadTick) + sizeof(raw.playheadTick))) {
+        s.playheadTick = raw.playheadTick;
+    }
+    if (hasField(offsetof(PlaybackState, totalTicks) + sizeof(raw.totalTicks))) {
+        s.totalTicks = raw.totalTicks;
+    }
+    if (hasField(offsetof(PlaybackState, replaySpeed) + sizeof(raw.replaySpeed))) {
+        s.replaySpeed = raw.replaySpeed;
+    }
+    if (hasField(offsetof(PlaybackState, tickAlpha) + sizeof(raw.tickAlpha))) {
+        s.tickAlpha = raw.tickAlpha;
+    }
+    if (hasField(offsetof(PlaybackState, replayTimeSeconds) + sizeof(raw.replayTimeSeconds))) {
+        s.replayTimeSeconds = raw.replayTimeSeconds;
+    }
+    if (hasField(offsetof(PlaybackState, worldTick) + sizeof(raw.worldTick))) {
+        s.worldTick = raw.worldTick;
+    }
+    if (hasField(offsetof(PlaybackState, followedActorRuntimeId) + sizeof(raw.followedActorRuntimeId))) {
+        s.followedActorRuntimeId = raw.followedActorRuntimeId;
+    }
+    if (hasField(offsetof(PlaybackState, recordedPlayerRuntimeId) + sizeof(raw.recordedPlayerRuntimeId))) {
+        s.recordedPlayerRuntimeId = raw.recordedPlayerRuntimeId;
+    }
+    if (hasField(offsetof(PlaybackState, seekGeneration) + sizeof(raw.seekGeneration))) {
+        s.seekGeneration = raw.seekGeneration;
     }
     return s;
 }
 
-// Shortcut for code that does not otherwise read state(), such as custom packet handlers. False without Playback.
+inline bool isRecording() noexcept {
+    auto const s = state();
+    return s && s->isRecording();
+}
+
+inline bool isReplaying() noexcept {
+    auto const s = state();
+    return s && s->isReplayActive();
+}
+
 inline bool isCatchingUp() noexcept {
     auto const s = state();
-    return s && s->isCatchingUp;
+    return s && s->isCatchingUp();
 }
 
-// Replay time in ticks on the same timeline as Record::tick: state recorded at tick N applies from N.
-// Playback publishes the frame's partial in preview and export. Pass the frame alpha your render hook
-// receives as a fallback for builds that don't (hasReplayPartial == 0).
-inline double replayTick(State const& s, float frameAlpha = 0.0f) noexcept {
-    if (!s.isReplayActive) {
-        return 0.0;
-    }
-    float const raw = s.hasReplayPartial ? s.replayPartial : frameAlpha;
-    double const partial = std::isnan(raw) ? 0.0 : static_cast<double>(std::clamp(raw, 0.0f, 1.0f));
-    return (std::max)(0.0, static_cast<double>(s.replayClockTick) - 1.0 + partial);
-}
-
-inline double replaySeconds(State const& s, float frameAlpha = 0.0f) noexcept {
-    return replayTick(s, frameAlpha) / 20.0;
-}
-
+// Little-endian binary writer with 256-byte small-buffer optimization (zero heap allocation <= 256 bytes).
 class Writer {
 public:
-    Writer() = default;
+    static constexpr size_t kInlineCapacity = 256;
+    static constexpr size_t kMaxSize = PLAYBACK_MOD_DATA_MAX_RECORD_SIZE;
 
-    explicit Writer(size_t reserveBytes) {
-        buf_.reserve(reserveBytes);
-    }
+    Writer() noexcept = default;
 
-    template <class T>
-        requires(std::is_same_v<T, bool> || std::integral<T> || std::floating_point<T>)
-    void put(T value) {
+    void boolean(bool v) { u8(v ? uint8_t{1} : uint8_t{0}); }
+    void u8(uint8_t v) { putUnsigned(v); }
+    void u16(uint16_t v) { putUnsigned(v); }
+    void u32(uint32_t v) { putUnsigned(v); }
+    void u64(uint64_t v) { putUnsigned(v); }
+    void i8(int8_t v) { putUnsigned(static_cast<uint8_t>(v)); }
+    void i16(int16_t v) { putUnsigned(static_cast<uint16_t>(v)); }
+    void i32(int32_t v) { putUnsigned(static_cast<uint32_t>(v)); }
+    void i64(int64_t v) { putUnsigned(static_cast<uint64_t>(v)); }
+    void f32(float v) { putUnsigned(std::bit_cast<uint32_t>(v)); }
+    void f64(double v) { putUnsigned(std::bit_cast<uint64_t>(v)); }
+
+    // Unsigned LEB128 encoding (1..10 bytes).
+    void varuint(uint64_t v) {
         if (!ok_) {
             return;
         }
-        if constexpr (std::is_same_v<T, bool>) {
-            buf_.push_back(value ? uint8_t{1} : uint8_t{0});
-        } else if constexpr (std::is_floating_point_v<T>) {
-            static_assert(sizeof(T) == 4 || sizeof(T) == 8, "Unsupported floating-point size");
-            if constexpr (sizeof(T) == 4) {
-                putUnsigned(std::bit_cast<uint32_t>(value));
-            } else {
-                putUnsigned(std::bit_cast<uint64_t>(value));
+        uint8_t tmp[10]{};
+        size_t count = 0;
+        do {
+            uint8_t byte = static_cast<uint8_t>(v & 0x7Fu);
+            v >>= 7;
+            if (v != 0) {
+                byte |= 0x80u;
             }
-        } else {
-            using U = std::make_unsigned_t<T>;
-            putUnsigned(static_cast<U>(value));
-        }
+            tmp[count++] = byte;
+        } while (v != 0);
+        appendRaw(tmp, count);
     }
 
-    void putBool(bool v) { put<bool>(v); }
-    void putU8(uint8_t v) { put<uint8_t>(v); }
-    void putI8(int8_t v) { put<int8_t>(v); }
-    void putU16(uint16_t v) { put<uint16_t>(v); }
-    void putI16(int16_t v) { put<int16_t>(v); }
-    void putU32(uint32_t v) { put<uint32_t>(v); }
-    void putI32(int32_t v) { put<int32_t>(v); }
-    void putU64(uint64_t v) { put<uint64_t>(v); }
-    void putI64(int64_t v) { put<int64_t>(v); }
-    void putF32(float v) { put<float>(v); }
-    void putF64(double v) { put<double>(v); }
+    // ZigZag + LEB128 encoding for signed 64-bit integers.
+    void varint(int64_t v) {
+        uint64_t const signMask = v < 0 ? ~uint64_t{0} : uint64_t{0};
+        uint64_t const zigzag = (static_cast<uint64_t>(v) << 1) ^ signMask;
+        varuint(zigzag);
+    }
 
-    void putString(std::string_view s) {
+    // Length-prefixed byte array (varuint length followed by raw bytes).
+    void bytes(std::span<uint8_t const> payload) {
         if (!ok_) {
             return;
         }
-        if (s.size() > (std::numeric_limits<uint16_t>::max)()) {
+        if (!payload.empty() && payload.data() == nullptr) {
             ok_ = false;
             return;
         }
-        putU16(static_cast<uint16_t>(s.size()));
-        if (!s.empty()) {
-            auto const* ptr = reinterpret_cast<uint8_t const*>(s.data());
-            buf_.insert(buf_.end(), ptr, ptr + s.size());
+        varuint(static_cast<uint64_t>(payload.size()));
+        if (!payload.empty()) {
+            appendRaw(payload.data(), payload.size());
         }
     }
 
-    void putBytes(std::span<uint8_t const> bytes) {
+    void bytes(void const* dataPtr, size_t len) {
+        if (len > 0 && !dataPtr) {
+            ok_ = false;
+            return;
+        }
+        bytes(std::span<uint8_t const>(static_cast<uint8_t const*>(dataPtr), len));
+    }
+
+    // Length-prefixed UTF-8 string (varuint byte length followed by characters).
+    void string(std::string_view text) {
         if (!ok_) {
             return;
         }
-        if (bytes.size() > (std::numeric_limits<uint32_t>::max)()) {
-            ok_ = false;
-            return;
-        }
-        putU32(static_cast<uint32_t>(bytes.size()));
-        if (!bytes.empty()) {
-            buf_.insert(buf_.end(), bytes.begin(), bytes.end());
+        varuint(static_cast<uint64_t>(text.size()));
+        if (!text.empty()) {
+            appendRaw(reinterpret_cast<uint8_t const*>(text.data()), text.size());
         }
     }
 
-    void putBytes(void const* data, size_t size) {
-        if (!ok_) {
-            return;
-        }
-        if (size > 0 && !data) {
-            ok_ = false;
-            return;
-        }
-        putBytes(std::span<uint8_t const>(static_cast<uint8_t const*>(data), size));
-    }
-
+    uint8_t const* data() const noexcept { return usingHeap_ ? heapBuf_.data() : inlineBuf_; }
+    size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+    std::span<uint8_t const> view() const noexcept { return {data(), size_}; }
     bool ok() const noexcept { return ok_; }
-    size_t size() const noexcept { return buf_.size(); }
-    std::vector<uint8_t> const& data() const noexcept { return buf_; }
-    std::vector<uint8_t> take() noexcept { return std::move(buf_); }
+    bool overflowed() const noexcept { return overflowed_; }
+    bool usingHeap() const noexcept { return usingHeap_; }
 
     void clear() noexcept {
-        buf_.clear();
+        size_ = 0;
+        usingHeap_ = false;
+        heapBuf_.clear();
         ok_ = true;
+        overflowed_ = false;
     }
 
 private:
     template <class U>
     void putUnsigned(U value) {
+        if (!ok_) {
+            return;
+        }
         if constexpr (sizeof(U) == 1) {
-            buf_.push_back(static_cast<uint8_t>(value));
+            uint8_t const b = static_cast<uint8_t>(value);
+            appendRaw(&b, 1);
         } else {
             uint8_t tmp[sizeof(U)]{};
             for (size_t i = 0; i < sizeof(U); ++i) {
                 tmp[i] = static_cast<uint8_t>((value >> (i * 8)) & U{0xFFu});
             }
-            buf_.insert(buf_.end(), tmp, tmp + sizeof(U));
+            appendRaw(tmp, sizeof(U));
         }
     }
 
-    std::vector<uint8_t> buf_{};
+    void appendRaw(uint8_t const* src, size_t n) {
+        if (!ok_ || n == 0) {
+            return;
+        }
+        if (n > kMaxSize || size_ > kMaxSize - n) {
+            ok_ = false;
+            overflowed_ = true;
+            return;
+        }
+        size_t const newSize = size_ + n;
+        if (!usingHeap_) {
+            if (newSize <= kInlineCapacity) {
+                std::memcpy(inlineBuf_ + size_, src, n);
+                size_ = newSize;
+                return;
+            }
+            heapBuf_.reserve((std::max)(newSize, kInlineCapacity * 2));
+            heapBuf_.assign(inlineBuf_, inlineBuf_ + size_);
+            usingHeap_ = true;
+        }
+        heapBuf_.insert(heapBuf_.end(), src, src + n);
+        size_ = newSize;
+    }
+
+    alignas(8) uint8_t inlineBuf_[kInlineCapacity]{};
+    std::vector<uint8_t> heapBuf_{};
+    size_t size_ = 0;
+    bool usingHeap_ = false;
     bool ok_ = true;
+    bool overflowed_ = false;
 };
 
+// Bounds-checked little-endian binary reader with sticky ok() flag.
 class Reader {
 public:
     Reader(uint8_t const* data, size_t size) noexcept
@@ -565,75 +542,121 @@ public:
         , size_(size)
         , ok_(size == 0 || data != nullptr) {}
 
-    explicit Reader(std::span<uint8_t const> bytes) noexcept
-        : Reader(bytes.data(), bytes.size()) {}
+    explicit Reader(std::span<uint8_t const> payload) noexcept
+        : Reader(payload.data(), payload.size()) {}
 
-    template <class T>
-        requires(std::is_same_v<T, bool> || std::integral<T> || std::floating_point<T>)
-    T get() noexcept {
+    bool boolean() noexcept {
+        uint8_t const b = u8();
+        if (!ok_ || b > 1u) {
+            ok_ = false;
+            return false;
+        }
+        return b != 0;
+    }
+
+    uint8_t u8() noexcept { return getUnsigned<uint8_t>(); }
+    uint16_t u16() noexcept { return getUnsigned<uint16_t>(); }
+    uint32_t u32() noexcept { return getUnsigned<uint32_t>(); }
+    uint64_t u64() noexcept { return getUnsigned<uint64_t>(); }
+    int8_t i8() noexcept { return static_cast<int8_t>(getUnsigned<uint8_t>()); }
+    int16_t i16() noexcept { return static_cast<int16_t>(getUnsigned<uint16_t>()); }
+    int32_t i32() noexcept { return static_cast<int32_t>(getUnsigned<uint32_t>()); }
+    int64_t i64() noexcept { return static_cast<int64_t>(getUnsigned<uint64_t>()); }
+
+    float f32() noexcept {
+        uint32_t const bits = getUnsigned<uint32_t>();
+        return ok_ ? std::bit_cast<float>(bits) : 0.0f;
+    }
+
+    double f64() noexcept {
+        uint64_t const bits = getUnsigned<uint64_t>();
+        return ok_ ? std::bit_cast<double>(bits) : 0.0;
+    }
+
+    uint64_t varuint() noexcept {
         if (!ok_) {
-            return T{};
+            return 0;
         }
-        if constexpr (std::is_same_v<T, bool>) {
-            uint8_t const b = getUnsigned<uint8_t>();
-            if (!ok_ || b > 1) {
+        uint64_t result = 0;
+        unsigned shift = 0;
+        for (int i = 0; i < 10; ++i) {
+            if (pos_ >= size_) {
                 ok_ = false;
-                return false;
+                return 0;
             }
-            return b != 0;
-        } else if constexpr (std::is_floating_point_v<T>) {
-            static_assert(sizeof(T) == 4 || sizeof(T) == 8, "Unsupported floating-point size");
-            if constexpr (sizeof(T) == 4) {
-                uint32_t const bits = getUnsigned<uint32_t>();
-                return ok_ ? std::bit_cast<float>(bits) : 0.0f;
-            } else {
-                uint64_t const bits = getUnsigned<uint64_t>();
-                return ok_ ? std::bit_cast<double>(bits) : 0.0;
+            uint8_t const byte = data_[pos_++];
+            if (i == 9 && byte > 1u) {
+                ok_ = false;
+                return 0;
             }
-        } else {
-            using U = std::make_unsigned_t<T>;
-            U const u = getUnsigned<U>();
-            return ok_ ? static_cast<T>(u) : T{};
+            result |= static_cast<uint64_t>(byte & 0x7Fu) << shift;
+            if ((byte & 0x80u) == 0) {
+                return result;
+            }
+            shift += 7;
         }
+        ok_ = false;
+        return 0;
     }
 
-    bool getBool() noexcept { return get<bool>(); }
-    uint8_t getU8() noexcept { return get<uint8_t>(); }
-    int8_t getI8() noexcept { return get<int8_t>(); }
-    uint16_t getU16() noexcept { return get<uint16_t>(); }
-    int16_t getI16() noexcept { return get<int16_t>(); }
-    uint32_t getU32() noexcept { return get<uint32_t>(); }
-    int32_t getI32() noexcept { return get<int32_t>(); }
-    uint64_t getU64() noexcept { return get<uint64_t>(); }
-    int64_t getI64() noexcept { return get<int64_t>(); }
-    float getF32() noexcept { return get<float>(); }
-    double getF64() noexcept { return get<double>(); }
+    int64_t varint() noexcept {
+        uint64_t const u = varuint();
+        if (!ok_) {
+            return 0;
+        }
+        uint64_t const decoded = (u >> 1) ^ (~(u & 1u) + 1u);
+        return static_cast<int64_t>(decoded);
+    }
 
-    std::string getString() {
-        uint16_t const len = getU16();
+    std::span<uint8_t const> bytesView() noexcept {
+        uint64_t const len = varuint();
         if (!ok_ || len > size_ - pos_) {
             ok_ = false;
             return {};
         }
-        std::string out(reinterpret_cast<char const*>(data_ + pos_), len);
-        pos_ += len;
+        auto const n = static_cast<size_t>(len);
+        std::span<uint8_t const> out(data_ + pos_, n);
+        pos_ += n;
         return out;
     }
 
-    std::vector<uint8_t> getBytes() {
-        uint32_t const len = getU32();
-        if (!ok_ || len > size_ - pos_) {
-            ok_ = false;
+    std::vector<uint8_t> bytes() {
+        auto const view = bytesView();
+        if (!ok_) {
             return {};
         }
-        std::vector<uint8_t> out(data_ + pos_, data_ + pos_ + len);
-        pos_ += len;
-        return out;
+        return std::vector<uint8_t>(view.begin(), view.end());
+    }
+
+    std::string_view stringView() noexcept {
+        auto const view = bytesView();
+        if (!ok_) {
+            return {};
+        }
+        return std::string_view(reinterpret_cast<char const*>(view.data()), view.size());
+    }
+
+    std::string string() {
+        auto const sv = stringView();
+        if (!ok_) {
+            return {};
+        }
+        return std::string(sv);
+    }
+
+    bool skip(size_t n) noexcept {
+        if (!ok_ || n > size_ - pos_) {
+            ok_ = false;
+            return false;
+        }
+        pos_ += n;
+        return true;
     }
 
     void fail() noexcept { ok_ = false; }
 
     bool ok() const noexcept { return ok_; }
+    bool eof() const noexcept { return pos_ == size_; }
     bool done() const noexcept { return ok_ && pos_ == size_; }
     size_t remaining() const noexcept { return size_ - pos_; }
     size_t position() const noexcept { return pos_; }
@@ -670,7 +693,6 @@ private:
 //   or static bool read(playback::sdk::Reader&, T&, uint32_t recordedVersion);
 //     called for every record so older layouts can be migrated; return false to reject a version.
 // If both reads exist, the versioned one is used. Writes always use the channel's version.
-// Alternatively, pass encode/decode callables directly to Channel's constructor.
 template <class T>
 struct Codec;
 
@@ -689,6 +711,20 @@ concept CodecVersionedRead = requires(Reader& r, T& v, uint32_t recordedVersion)
     { Codec<T>::read(r, v, recordedVersion) } -> std::convertible_to<bool>;
 };
 
+template <class T>
+using VersionedDecodeFn = std::function<bool(Reader&, T&, uint32_t)>;
+
+template <class T>
+inline VersionedDecodeFn<T> makeCodecDecode() {
+    if constexpr (CodecVersionedRead<T>) {
+        return [](Reader& r, T& out, uint32_t recordedVersion) {
+            return static_cast<bool>(Codec<T>::read(r, out, recordedVersion));
+        };
+    } else {
+        return [](Reader& r, T& out, uint32_t) { return static_cast<bool>(Codec<T>::read(r, out)); };
+    }
+}
+
 } // namespace detail
 
 template <class T>
@@ -696,33 +732,18 @@ struct Record {
     int64_t tick = 0;
     int64_t actor = 0;
     bool catchUp = false;
+    bool baseline = false;
+    uint32_t version = 0;
     T value{};
-    uint32_t version = 0; // channelVersion the record was written with
 };
 
-// Callbacks given where the channel is defined; storing them makes no Playback call, so this is safe in
-// static initialization: Channel<T> ch{"mod:name", 1, {.onRecord = ..., .onReset = ...}};
-template <class T>
-struct ChannelCallbacks {
-    // Called after the record is stored (when storeRecords is enabled).
-    // Skip one-shot effects (sounds, particles) when record.catchUp is true.
-    std::function<void(Record<T> const&)> onRecord = nullptr;
-    // Previously delivered records no longer apply; the store has already been cleared.
-    std::function<void()> onReset = nullptr;
-};
-
-// Channel::sample result. During a replay the store holds records up to floor(t), so a smooth value is
-// lerp(previous ? previous->value : current.value, current.value, alpha): one tick behind, like entities.
-// current and previous point into the channel's store: they stay valid until the next record delivery,
-// reset, clearStore() or the channel's destruction, so copy what you keep.
+// StateChannel::sample result. current and previous point into the channel's store and remain valid until
+// the next record delivery, reset, clearStore(), unregister(), or destruction.
 template <class T>
 struct Sample {
-    // Latest record at or before floor(t), the same as latest(actor, floor(t)). Use it for discrete state.
     Record<T> const& current;
-    // The record to blend from: the latest one before current, but only when current is at floor(t).
-    // Null when current is older (nothing changed during the last tick, so hold it) or is the first record.
     Record<T> const* previous;
-    float alpha; // t - floor(t), in [0, 1)
+    float alpha;
 };
 
 enum class ChannelStatus : uint8_t {
@@ -732,12 +753,17 @@ enum class ChannelStatus : uint8_t {
     Registered,
 };
 
-// Typed mod data channel. Client thread only. Safe as a static: the constructor never calls Playback.
-// Registration is automatic: write(), latest(), hasRecords(), range() and state() register pending channels.
-// Records only arrive while registered, so a replay-only consumer must touch one of those (or
-// ensureRegistered()) before the replay starts, e.g. by calling state() each client tick.
 template <class T>
-class Channel : private detail::ChannelBase {
+struct StateChannelCallbacks {
+    std::function<void(Record<T> const&)> onRecord = nullptr;
+    std::function<void()> onReset = nullptr;
+};
+
+// Semantic state channel (PLAYBACK_CHANNEL_STATE).
+// Playback snapshots the latest payload per actor at chunk boundaries and replays active state on late join.
+// Static-init safe: constructor never calls Playback; registration happens lazily on first use.
+template <class T>
+class StateChannel : private detail::ChannelBase {
 public:
     using Status = ChannelStatus;
     using EncodeFn = std::function<void(Writer&, T const&)>;
@@ -745,107 +771,117 @@ public:
     using VersionedDecodeFn = std::function<bool(Reader&, T&, uint32_t)>;
     using RecordCallback = std::function<void(Record<T> const&)>;
     using ResetCallback = std::function<void()>;
-    using Callbacks = ChannelCallbacks<T>;
+    using Callbacks = StateChannelCallbacks<T>;
 
-    Channel(std::string name, uint32_t version, Callbacks callbacks = {})
+    StateChannel(std::string name, uint32_t version, Callbacks callbacks = {})
         requires detail::CodecWrite<T> && (detail::CodecRead<T> || detail::CodecVersionedRead<T>)
-        : ChannelBase(&Channel::registerThunk)
+        : ChannelBase(&StateChannel::registerThunk)
         , name_(std::move(name))
         , version_(version)
         , encode_([](Writer& w, T const& v) { Codec<T>::write(w, v); })
-        , decode_(codecDecode())
+        , decode_(detail::makeCodecDecode<T>())
         , versionedDecode_(detail::CodecVersionedRead<T>)
         , onRecord_(std::move(callbacks.onRecord))
         , onReset_(std::move(callbacks.onReset)) {}
 
-    // decode only sees records written with exactly this channel's version.
-    Channel(std::string name, uint32_t version, EncodeFn encode, DecodeFn decode, Callbacks callbacks = {})
-        : ChannelBase(&Channel::registerThunk)
+    template <class DecodeT>
+        requires std::invocable<DecodeT&, Reader&, T&>
+              && std::convertible_to<std::invoke_result_t<DecodeT&, Reader&, T&>, bool>
+              && (!std::invocable<DecodeT&, Reader&, T&, uint32_t>)
+    StateChannel(std::string name, uint32_t version, EncodeFn encode, DecodeT decode, Callbacks callbacks = {})
+        : ChannelBase(&StateChannel::registerThunk)
         , name_(std::move(name))
         , version_(version)
         , encode_(std::move(encode))
-        , decode_(adaptDecode(std::move(decode)))
+        , decode_(adaptDecode(DecodeFn(std::move(decode))))
+        , versionedDecode_(false)
         , onRecord_(std::move(callbacks.onRecord))
         , onReset_(std::move(callbacks.onReset)) {}
 
-    // decode sees every record with its recorded version; return false to reject it.
-    Channel(std::string name, uint32_t version, EncodeFn encode, VersionedDecodeFn decode, Callbacks callbacks = {})
-        : ChannelBase(&Channel::registerThunk)
+    template <class DecodeT>
+        requires std::invocable<DecodeT&, Reader&, T&, uint32_t>
+              && std::convertible_to<std::invoke_result_t<DecodeT&, Reader&, T&, uint32_t>, bool>
+    StateChannel(std::string name, uint32_t version, EncodeFn encode, DecodeT decode, Callbacks callbacks = {})
+        : ChannelBase(&StateChannel::registerThunk)
         , name_(std::move(name))
         , version_(version)
         , encode_(std::move(encode))
-        , decode_(std::move(decode))
+        , decode_(VersionedDecodeFn(std::move(decode)))
         , versionedDecode_(true)
         , onRecord_(std::move(callbacks.onRecord))
         , onReset_(std::move(callbacks.onReset)) {}
 
-    ~Channel() noexcept {
-        reset();
-    }
+    ~StateChannel() { unregister(); }
 
-    Channel(Channel const&) = delete;
-    Channel& operator=(Channel const&) = delete;
-    Channel(Channel&&) = delete;
-    Channel& operator=(Channel&&) = delete;
+    StateChannel(StateChannel const&) = delete;
+    StateChannel& operator=(StateChannel const&) = delete;
+    StateChannel(StateChannel&&) = delete;
+    StateChannel& operator=(StateChannel&&) = delete;
 
-    // Registers now if possible. Called automatically; use it to force an attempt or to log status().
-    // Retries at most once per second while Playback is absent or rejected the channel (Rejected);
-    // stops on Unsupported (Playback without mod data exports) until reset().
     bool ensureRegistered() noexcept {
         if (status_ == ChannelStatus::Registered) {
             return true;
         }
-        if (status_ == ChannelStatus::Unsupported) {
+        if (registering_) {
             return false;
         }
-
+        uint64_t const gen = detail::apiGeneration();
+        if (status_ == ChannelStatus::Unsupported && attemptGeneration_ == gen) {
+            return false;
+        }
         auto const now = detail::now();
-        auto const generation = detail::apiGeneration();
-        if (lastAttempt_ && attemptGeneration_ == generation && (now - *lastAttempt_) < std::chrono::seconds(1)) {
+        if (lastAttempt_ && attemptGeneration_ == gen && (now - *lastAttempt_) < std::chrono::seconds(1)) {
             return false;
         }
         lastAttempt_ = now;
-        attemptGeneration_ = generation;
+        attemptGeneration_ = gen;
 
         auto const resolved = detail::resolveApi();
         if (resolved.presence == detail::ApiPresence::NotLoaded) {
+            status_ = ChannelStatus::NotLoaded;
             return false;
         }
-        if (resolved.presence == detail::ApiPresence::Unsupported) {
+        if (resolved.presence == detail::ApiPresence::Unsupported || !resolved.api) {
             status_ = ChannelStatus::Unsupported;
             return false;
         }
 
-        PlaybackModDataCallbacks callbacks{};
-        callbacks.structSize = static_cast<uint32_t>(sizeof(PlaybackModDataCallbacks));
-        callbacks.reserved0 = 0;
-        callbacks.userData = this;
-        callbacks.onRecord = &Channel::recordTrampoline;
-        callbacks.onReset = &Channel::resetTrampoline;
+        PlaybackChannelDesc desc{};
+        desc.structSize = static_cast<uint32_t>(sizeof(PlaybackChannelDesc));
+        desc.kind = PLAYBACK_CHANNEL_STATE;
+        desc.version = version_;
+        desc.reserved0 = 0;
+        desc.name = name_.c_str();
+        desc.userData = this;
+        desc.onRecord = &StateChannel::recordTrampoline;
+        desc.onReset = &StateChannel::resetTrampoline;
 
-        uint32_t const handle = resolved.api.registerChannel(name_.c_str(), version_, &callbacks);
+        registering_ = true;
+        uint32_t const handle = resolved.api->registerChannel(&desc);
+        registering_ = false;
+
         if (handle == 0) {
             status_ = ChannelStatus::Rejected;
             return false;
         }
 
-        handle_ = handle;
         api_ = resolved.api;
+        handle_ = handle;
         status_ = ChannelStatus::Registered;
         return true;
     }
 
-    // Unregisters unless the process is exiting or playback.dll is no longer loaded; Playback drops
-    // all registrations itself then, and calling into it could crash.
-    void reset() noexcept {
-        if (handle_ != 0 && api_.unregisterChannel && detail::canCallPlayback()) {
-            api_.unregisterChannel(handle_);
+    // Unregisters from Playback (skipped safely during process shutdown or if Playback already unloaded).
+    void unregister() noexcept {
+        if (handle_ != 0 && api_ && api_->unregisterChannel && detail::canCallPlayback()) {
+            api_->unregisterChannel(handle_);
         }
         handle_ = 0;
-        api_ = {};
+        api_ = nullptr;
         status_ = ChannelStatus::NotLoaded;
         lastAttempt_.reset();
         store_.clear();
+        resetWriteCache();
     }
 
     bool write(int64_t actorRuntimeId, T const& value) {
@@ -853,52 +889,103 @@ public:
             return false;
         }
         auto const current = state();
-        if (!current || !current->isRecording || current->isRecordingPaused) {
+        if (!current || !current->isRecording() || current->isRecordingPaused()) {
+            if (!current || !current->isRecording()) {
+                resetWriteCache();
+            }
             return false;
         }
         Writer writer;
         encode_(writer, value);
-        if (!writer.ok()) {
+        if (!writer.ok() || writer.overflowed()) {
             return false;
         }
-        auto const& bytes = writer.data();
+        auto const bytes = writer.view();
         if (bytes.size() > PLAYBACK_MOD_DATA_MAX_RECORD_SIZE) {
             return false;
         }
-        return api_.write(
+        bool const written = api_->writeRecord(
             handle_,
             actorRuntimeId,
             bytes.empty() ? nullptr : bytes.data(),
             static_cast<uint32_t>(bytes.size())
         );
+        if (written) {
+            if constexpr (std::equality_comparable<T>) {
+                writeCache_[actorRuntimeId] = value;
+                lastWriteTick_ = current->worldTick;
+            }
+        }
+        return written;
     }
 
-    // Called after the record is stored (when storeRecords is enabled).
-    // Skip one-shot effects (sounds, particles) when record.catchUp is true.
-    void onRecord(RecordCallback callback) {
-        onRecord_ = std::move(callback);
+    bool write(T const& value) { return write(0, value); }
+
+    bool writeIfChanged(int64_t actorRuntimeId, T const& value)
+        requires std::equality_comparable<T>
+    {
+        if (!ensureRegistered() || !encode_) {
+            return false;
+        }
+        auto const current = state();
+        if (!current || !current->isRecording()) {
+            resetWriteCache();
+            return false;
+        }
+        if (current->isRecordingPaused()) {
+            return false;
+        }
+        if (lastWriteTick_ && current->worldTick < *lastWriteTick_) {
+            resetWriteCache();
+        }
+        if (auto const it = writeCache_.find(actorRuntimeId); it != writeCache_.end() && it->second == value) {
+            return false;
+        }
+        return write(actorRuntimeId, value);
     }
 
-    void onReset(ResetCallback callback) {
-        onReset_ = std::move(callback);
+    bool writeIfChanged(T const& value)
+        requires std::equality_comparable<T>
+    {
+        return writeIfChanged(0, value);
     }
 
-    void setStoreRecords(bool enabled) noexcept {
-        storeRecords_ = enabled;
+    void resetWriteCache() noexcept {
+        if constexpr (std::equality_comparable<T>) {
+            writeCache_.clear();
+            lastWriteTick_.reset();
+        }
     }
 
-    bool storeRecords() const noexcept {
-        return storeRecords_;
-    }
+    void onRecord(RecordCallback callback) { onRecord_ = std::move(callback); }
+    void onReset(ResetCallback callback) { onReset_ = std::move(callback); }
 
-    void clearStore() noexcept {
-        store_.clear();
+    void clearStore() noexcept { store_.clear(); }
+
+    bool hasRecords() const noexcept {
+        touch();
+        for (auto const& [actorId, records] : store_) {
+            (void)actorId;
+            if (!records.empty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool hasRecords(int64_t actorRuntimeId) const noexcept {
         touch();
         auto const it = store_.find(actorRuntimeId);
         return it != store_.end() && !it->second.empty();
+    }
+
+    std::optional<Record<T>> latest(int64_t actorRuntimeId = 0) const {
+        touch();
+        auto const it = store_.find(actorRuntimeId);
+        if (it == store_.end() || it->second.empty()) {
+            return std::nullopt;
+        }
+        return it->second.back();
     }
 
     std::optional<Record<T>> latest(int64_t actorRuntimeId, int64_t tick) const {
@@ -920,15 +1007,14 @@ public:
         return *std::prev(at);
     }
 
-    // Records around replay time t (e.g. replayTick(state, frameAlpha)) for interpolation. nullopt when
-    // t is negative or NaN, or the actor has no record at or before floor(t). See Sample for the rules.
-    std::optional<Sample<T>> sample(int64_t actorRuntimeId, double t) const {
+    // Records around interpolatedTick (e.g. state->interpolatedWorldTick()) for smooth blending.
+    std::optional<Sample<T>> sample(int64_t actorRuntimeId, double interpolatedTick) const {
         touch();
         auto const it = store_.find(actorRuntimeId);
-        if (it == store_.end() || !(t >= 0.0)) {
+        if (it == store_.end() || !(interpolatedTick >= 0.0)) {
             return std::nullopt;
         }
-        double const whole = (std::min)(std::floor(t), 9.0e18);
+        double const whole = (std::min)(std::floor(interpolatedTick), 9.0e18);
         auto const tick = static_cast<int64_t>(whole);
         auto const& records = it->second;
         auto const byTick = [](int64_t value, Record<T> const& r) noexcept { return value < r.tick; };
@@ -938,11 +1024,11 @@ public:
         }
         auto const current = std::prev(at);
         Record<T> const* previous = nullptr;
-        if (current->tick == tick) {
+        if (current->tick == tick && !current->baseline) {
             auto const before = std::upper_bound(records.begin(), current, tick - 1, byTick);
             previous = before != records.begin() ? &*std::prev(before) : nullptr;
         }
-        float const alpha = (std::min)(static_cast<float>(t - whole), std::nextafter(1.0f, 0.0f));
+        float const alpha = (std::min)(static_cast<float>(interpolatedTick - whole), std::nextafter(1.0f, 0.0f));
         return Sample<T>{*current, previous, alpha};
     }
 
@@ -977,23 +1063,10 @@ public:
 
 private:
     static bool registerThunk(detail::ChannelBase& base) noexcept {
-        return static_cast<Channel&>(base).ensureRegistered();
+        return static_cast<StateChannel&>(base).ensureRegistered();
     }
 
-    // Queries are const for callers but may register; a Channel is never itself a const object.
-    void touch() const noexcept {
-        const_cast<Channel*>(this)->ensureRegistered();
-    }
-
-    static VersionedDecodeFn codecDecode() {
-        if constexpr (detail::CodecVersionedRead<T>) {
-            return [](Reader& r, T& out, uint32_t recordedVersion) {
-                return static_cast<bool>(Codec<T>::read(r, out, recordedVersion));
-            };
-        } else {
-            return [](Reader& r, T& out, uint32_t) { return static_cast<bool>(Codec<T>::read(r, out)); };
-        }
-    }
+    void touch() const noexcept { const_cast<StateChannel*>(this)->ensureRegistered(); }
 
     static VersionedDecodeFn adaptDecode(DecodeFn decode) {
         if (!decode) {
@@ -1002,11 +1075,11 @@ private:
         return [fn = std::move(decode)](Reader& r, T& out, uint32_t) { return fn(r, out); };
     }
 
-    static void recordTrampoline(void* userData, PlaybackModDataRecord const* raw) noexcept {
+    static void recordTrampoline(void* userData, PlaybackRecord const* raw) noexcept {
         if (!userData) {
             return;
         }
-        auto* self = static_cast<Channel*>(userData);
+        auto* self = static_cast<StateChannel*>(userData);
         try {
             self->handleRecord(raw);
         } catch (...) {
@@ -1018,7 +1091,7 @@ private:
         if (!userData) {
             return;
         }
-        auto* self = static_cast<Channel*>(userData);
+        auto* self = static_cast<StateChannel*>(userData);
         try {
             self->handleReset();
         } catch (...) {
@@ -1026,15 +1099,13 @@ private:
         }
     }
 
-    void handleRecord(PlaybackModDataRecord const* raw) {
-        if (!raw || raw->structSize < sizeof(PlaybackModDataRecord)
-            || (!versionedDecode_ && raw->channelVersion != version_) || (raw->size > 0 && !raw->data)
-            || !decode_) {
+    void handleRecord(PlaybackRecord const* raw) {
+        if (!raw || raw->structSize < sizeof(PlaybackRecord)
+            || (!versionedDecode_ && raw->channelVersion != version_) || (raw->size > 0 && !raw->data) || !decode_) {
             ++decodeErrors_;
             return;
         }
 
-        // raw->data is only valid for the duration of this C callback; decode copies into T.
         Reader reader(raw->data, raw->size);
         T value{};
         if (!decode_(reader, value, raw->channelVersion) || !reader.done()) {
@@ -1045,14 +1116,23 @@ private:
         Record<T> rec{
             raw->tick,
             raw->actorRuntimeId,
-            (raw->flags & PLAYBACK_MOD_DATA_FLAG_CATCH_UP) != 0,
-            std::move(value),
+            (raw->flags & PLAYBACK_RECORD_CATCH_UP) != 0,
+            (raw->flags & PLAYBACK_RECORD_BASELINE) != 0,
             raw->channelVersion,
+            std::move(value),
         };
 
-        Record<T> const* delivered = &rec;
-        if (storeRecords_) {
-            auto& records = store_[rec.actor];
+        auto& records = store_[rec.actor];
+        Record<T> const* delivered = nullptr;
+        if (rec.baseline) {
+            // Baseline snapshot seeds/resets this actor's timeline cleanly.
+            records.clear();
+            records.push_back(std::move(rec));
+            delivered = &records.back();
+        } else if (records.empty() || rec.tick >= records.back().tick) {
+            records.push_back(std::move(rec));
+            delivered = &records.back();
+        } else {
             auto const at = std::upper_bound(
                 records.begin(),
                 records.end(),
@@ -1070,6 +1150,7 @@ private:
 
     void handleReset() {
         store_.clear();
+        resetWriteCache();
         ++resetCount_;
         if (onReset_) {
             onReset_();
@@ -1084,16 +1165,348 @@ private:
     RecordCallback onRecord_;
     ResetCallback onReset_;
 
-    detail::Api api_{};
+    PlaybackApiV1 const* api_ = nullptr;
     uint32_t handle_ = 0;
     ChannelStatus status_ = ChannelStatus::NotLoaded;
+    bool registering_ = false;
     std::optional<detail::Clock::time_point> lastAttempt_{};
     uint64_t attemptGeneration_ = 0;
-    bool storeRecords_ = true;
 
     std::unordered_map<int64_t, std::vector<Record<T>>> store_{};
+    std::conditional_t<std::equality_comparable<T>, std::unordered_map<int64_t, T>, detail::EmptyCache> writeCache_{};
+    std::optional<int64_t> lastWriteTick_{};
+    uint64_t resetCount_ = 0;
+    uint64_t decodeErrors_ = 0;
+};
+
+template <class T>
+struct EventChannelCallbacks {
+    std::function<void(Record<T> const&)> onEvent = nullptr;
+    std::function<void()> onReset = nullptr;
+    // Default false: silently drops PLAYBACK_RECORD_CATCH_UP events so seeks do not spam one-shot effects.
+    bool deliverCatchUp = false;
+    // Default false: zero history memory overhead unless opted in.
+    bool retainHistory = false;
+};
+
+// Semantic event channel (PLAYBACK_CHANNEL_EVENT) for one-shot edge-triggered events
+// (sounds, particles, flashes, impulses). Never snapshotted at chunk boundaries.
+template <class T>
+class EventChannel : private detail::ChannelBase {
+public:
+    using Status = ChannelStatus;
+    using EncodeFn = std::function<void(Writer&, T const&)>;
+    using DecodeFn = std::function<bool(Reader&, T&)>;
+    using VersionedDecodeFn = std::function<bool(Reader&, T&, uint32_t)>;
+    using EventCallback = std::function<void(Record<T> const&)>;
+    using ResetCallback = std::function<void()>;
+    using Callbacks = EventChannelCallbacks<T>;
+
+    EventChannel(std::string name, uint32_t version, Callbacks callbacks = {})
+        requires detail::CodecWrite<T> && (detail::CodecRead<T> || detail::CodecVersionedRead<T>)
+        : ChannelBase(&EventChannel::registerThunk)
+        , name_(std::move(name))
+        , version_(version)
+        , encode_([](Writer& w, T const& v) { Codec<T>::write(w, v); })
+        , decode_(detail::makeCodecDecode<T>())
+        , versionedDecode_(detail::CodecVersionedRead<T>)
+        , onEvent_(std::move(callbacks.onEvent))
+        , onReset_(std::move(callbacks.onReset))
+        , deliverCatchUp_(callbacks.deliverCatchUp)
+        , retainHistory_(callbacks.retainHistory) {}
+
+    template <class DecodeT>
+        requires std::invocable<DecodeT&, Reader&, T&>
+              && std::convertible_to<std::invoke_result_t<DecodeT&, Reader&, T&>, bool>
+              && (!std::invocable<DecodeT&, Reader&, T&, uint32_t>)
+    EventChannel(std::string name, uint32_t version, EncodeFn encode, DecodeT decode, Callbacks callbacks = {})
+        : ChannelBase(&EventChannel::registerThunk)
+        , name_(std::move(name))
+        , version_(version)
+        , encode_(std::move(encode))
+        , decode_(adaptDecode(DecodeFn(std::move(decode))))
+        , versionedDecode_(false)
+        , onEvent_(std::move(callbacks.onEvent))
+        , onReset_(std::move(callbacks.onReset))
+        , deliverCatchUp_(callbacks.deliverCatchUp)
+        , retainHistory_(callbacks.retainHistory) {}
+
+    template <class DecodeT>
+        requires std::invocable<DecodeT&, Reader&, T&, uint32_t>
+              && std::convertible_to<std::invoke_result_t<DecodeT&, Reader&, T&, uint32_t>, bool>
+    EventChannel(std::string name, uint32_t version, EncodeFn encode, DecodeT decode, Callbacks callbacks = {})
+        : ChannelBase(&EventChannel::registerThunk)
+        , name_(std::move(name))
+        , version_(version)
+        , encode_(std::move(encode))
+        , decode_(VersionedDecodeFn(std::move(decode)))
+        , versionedDecode_(true)
+        , onEvent_(std::move(callbacks.onEvent))
+        , onReset_(std::move(callbacks.onReset))
+        , deliverCatchUp_(callbacks.deliverCatchUp)
+        , retainHistory_(callbacks.retainHistory) {}
+
+    ~EventChannel() { unregister(); }
+
+    EventChannel(EventChannel const&) = delete;
+    EventChannel& operator=(EventChannel const&) = delete;
+    EventChannel(EventChannel&&) = delete;
+    EventChannel& operator=(EventChannel&&) = delete;
+
+    bool ensureRegistered() noexcept {
+        if (status_ == ChannelStatus::Registered) {
+            return true;
+        }
+        if (registering_) {
+            return false;
+        }
+        uint64_t const gen = detail::apiGeneration();
+        if (status_ == ChannelStatus::Unsupported && attemptGeneration_ == gen) {
+            return false;
+        }
+        auto const now = detail::now();
+        if (lastAttempt_ && attemptGeneration_ == gen && (now - *lastAttempt_) < std::chrono::seconds(1)) {
+            return false;
+        }
+        lastAttempt_ = now;
+        attemptGeneration_ = gen;
+
+        auto const resolved = detail::resolveApi();
+        if (resolved.presence == detail::ApiPresence::NotLoaded) {
+            status_ = ChannelStatus::NotLoaded;
+            return false;
+        }
+        if (resolved.presence == detail::ApiPresence::Unsupported || !resolved.api) {
+            status_ = ChannelStatus::Unsupported;
+            return false;
+        }
+
+        PlaybackChannelDesc desc{};
+        desc.structSize = static_cast<uint32_t>(sizeof(PlaybackChannelDesc));
+        desc.kind = PLAYBACK_CHANNEL_EVENT;
+        desc.version = version_;
+        desc.reserved0 = 0;
+        desc.name = name_.c_str();
+        desc.userData = this;
+        desc.onRecord = &EventChannel::recordTrampoline;
+        desc.onReset = &EventChannel::resetTrampoline;
+
+        registering_ = true;
+        uint32_t const handle = resolved.api->registerChannel(&desc);
+        registering_ = false;
+
+        if (handle == 0) {
+            status_ = ChannelStatus::Rejected;
+            return false;
+        }
+
+        api_ = resolved.api;
+        handle_ = handle;
+        status_ = ChannelStatus::Registered;
+        return true;
+    }
+
+    void unregister() noexcept {
+        if (handle_ != 0 && api_ && api_->unregisterChannel && detail::canCallPlayback()) {
+            api_->unregisterChannel(handle_);
+        }
+        handle_ = 0;
+        api_ = nullptr;
+        status_ = ChannelStatus::NotLoaded;
+        lastAttempt_.reset();
+        history_.clear();
+    }
+
+    bool write(int64_t actorRuntimeId, T const& value) {
+        if (!ensureRegistered() || !encode_) {
+            return false;
+        }
+        auto const current = state();
+        if (!current || !current->isRecording() || current->isRecordingPaused()) {
+            return false;
+        }
+        Writer writer;
+        encode_(writer, value);
+        if (!writer.ok() || writer.overflowed()) {
+            return false;
+        }
+        auto const bytes = writer.view();
+        if (bytes.size() > PLAYBACK_MOD_DATA_MAX_RECORD_SIZE) {
+            return false;
+        }
+        return api_->writeRecord(
+            handle_,
+            actorRuntimeId,
+            bytes.empty() ? nullptr : bytes.data(),
+            static_cast<uint32_t>(bytes.size())
+        );
+    }
+
+    bool write(T const& value) { return write(0, value); }
+
+    void onEvent(EventCallback callback) { onEvent_ = std::move(callback); }
+    void onReset(ResetCallback callback) { onReset_ = std::move(callback); }
+
+    void setDeliverCatchUp(bool enabled) noexcept { deliverCatchUp_ = enabled; }
+    bool deliverCatchUp() const noexcept { return deliverCatchUp_; }
+
+    void setRetainHistory(bool enabled) noexcept { retainHistory_ = enabled; }
+    bool retainHistory() const noexcept { return retainHistory_; }
+
+    void clearHistory() noexcept { history_.clear(); }
+
+    bool hasHistory() const noexcept {
+        touch();
+        for (auto const& [actorId, records] : history_) {
+            (void)actorId;
+            if (!records.empty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool hasHistory(int64_t actorRuntimeId) const noexcept {
+        touch();
+        auto const it = history_.find(actorRuntimeId);
+        return it != history_.end() && !it->second.empty();
+    }
+
+    std::vector<Record<T>> history(int64_t actorRuntimeId = 0) const {
+        touch();
+        auto const it = history_.find(actorRuntimeId);
+        if (it == history_.end()) {
+            return {};
+        }
+        return it->second;
+    }
+
+    ChannelStatus status() const noexcept { return status_; }
+    bool isRegistered() const noexcept { return status_ == ChannelStatus::Registered; }
+    std::string const& name() const noexcept { return name_; }
+    uint32_t version() const noexcept { return version_; }
+    uint64_t resetCount() const noexcept { return resetCount_; }
+    uint64_t decodeErrors() const noexcept { return decodeErrors_; }
+
+private:
+    static bool registerThunk(detail::ChannelBase& base) noexcept {
+        return static_cast<EventChannel&>(base).ensureRegistered();
+    }
+
+    void touch() const noexcept { const_cast<EventChannel*>(this)->ensureRegistered(); }
+
+    static VersionedDecodeFn adaptDecode(DecodeFn decode) {
+        if (!decode) {
+            return {};
+        }
+        return [fn = std::move(decode)](Reader& r, T& out, uint32_t) { return fn(r, out); };
+    }
+
+    static void recordTrampoline(void* userData, PlaybackRecord const* raw) noexcept {
+        if (!userData) {
+            return;
+        }
+        auto* self = static_cast<EventChannel*>(userData);
+        try {
+            self->handleRecord(raw);
+        } catch (...) {
+            ++self->decodeErrors_;
+        }
+    }
+
+    static void resetTrampoline(void* userData) noexcept {
+        if (!userData) {
+            return;
+        }
+        auto* self = static_cast<EventChannel*>(userData);
+        try {
+            self->handleReset();
+        } catch (...) {
+            ++self->decodeErrors_;
+        }
+    }
+
+    void handleRecord(PlaybackRecord const* raw) {
+        if (!raw || raw->structSize < sizeof(PlaybackRecord)
+            || (!versionedDecode_ && raw->channelVersion != version_) || (raw->size > 0 && !raw->data) || !decode_) {
+            ++decodeErrors_;
+            return;
+        }
+
+        bool const isCatchUp = (raw->flags & PLAYBACK_RECORD_CATCH_UP) != 0;
+        if (isCatchUp && !deliverCatchUp_) {
+            return;
+        }
+
+        Reader reader(raw->data, raw->size);
+        T value{};
+        if (!decode_(reader, value, raw->channelVersion) || !reader.done()) {
+            ++decodeErrors_;
+            return;
+        }
+
+        Record<T> rec{
+            raw->tick,
+            raw->actorRuntimeId,
+            isCatchUp,
+            (raw->flags & PLAYBACK_RECORD_BASELINE) != 0,
+            raw->channelVersion,
+            std::move(value),
+        };
+
+        Record<T> const* delivered = &rec;
+        if (retainHistory_) {
+            auto& records = history_[rec.actor];
+            if (records.empty() || rec.tick >= records.back().tick) {
+                records.push_back(std::move(rec));
+                delivered = &records.back();
+            } else {
+                auto const at = std::upper_bound(
+                    records.begin(),
+                    records.end(),
+                    rec.tick,
+                    [](int64_t t, Record<T> const& existing) noexcept { return t < existing.tick; }
+                );
+                auto const inserted = records.insert(at, std::move(rec));
+                delivered = &(*inserted);
+            }
+        }
+
+        if (onEvent_) {
+            onEvent_(*delivered);
+        }
+    }
+
+    void handleReset() {
+        history_.clear();
+        ++resetCount_;
+        if (onReset_) {
+            onReset_();
+        }
+    }
+
+    std::string name_;
+    uint32_t version_ = 0;
+    EncodeFn encode_;
+    VersionedDecodeFn decode_;
+    bool versionedDecode_ = false;
+    EventCallback onEvent_;
+    ResetCallback onReset_;
+    bool deliverCatchUp_ = false;
+    bool retainHistory_ = false;
+
+    PlaybackApiV1 const* api_ = nullptr;
+    uint32_t handle_ = 0;
+    ChannelStatus status_ = ChannelStatus::NotLoaded;
+    bool registering_ = false;
+    std::optional<detail::Clock::time_point> lastAttempt_{};
+    uint64_t attemptGeneration_ = 0;
+
+    std::unordered_map<int64_t, std::vector<Record<T>>> history_{};
     uint64_t resetCount_ = 0;
     uint64_t decodeErrors_ = 0;
 };
 
 } // namespace playback::sdk
+
+#endif // PLAYBACK_SDK_HPP

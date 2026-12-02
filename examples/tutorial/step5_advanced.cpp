@@ -8,7 +8,7 @@
 // manifest.json: "optionalDependencies": [{ "name": "playback" }] (see step 1)
 
 #include "game.hpp"
-#include "playback.hpp" // step 1
+#include "playback_sdk.hpp" // step 1
 
 #include <algorithm>
 #include <cmath>
@@ -29,13 +29,13 @@ struct Light {
 template <>
 struct playback::sdk::Codec<Light> {
     static void write(Writer& w, Light const& v) {
-        w.putBool(v.on);
-        w.putF32(v.brightness); // step 5
+        w.boolean(v.on);
+        w.f32(v.brightness); // step 5
     }
     // step 5: the version parameter makes the channel accept records of every version, not only its own.
     static bool read(Reader& r, Light& v, uint32_t version) {
-        v.on = r.getBool();
-        v.brightness = version >= 2 ? r.getF32() : 1.0f; // step 5: version 1 records have no brightness
+        v.on = r.boolean();
+        v.brightness = version >= 2 ? r.f32() : 1.0f; // step 5: version 1 records have no brightness
         return r.ok();
     }
 };
@@ -46,16 +46,21 @@ bool gLocalOn = false;
 float gLocalBrightness = 1.0f; // step 5
 std::unordered_map<game::ActorId, bool> gRemoteOn;
 
-// step 3: a static channel is safe; it registers itself on first use and needs no cleanup.
-playback::sdk::Channel<Light> gLightChannel{"flashlight:light", 2, { // step 5: version 2
-    // step 4: replay the recorded player's click. A seek redelivers many records at once as catch-up; no sound for those.
-    .onRecord = [](playback::sdk::Record<Light> const& rec) {
-        auto const prev = gLightChannel.latest(rec.actor, rec.tick - 1);
-        if (!rec.catchUp && prev && prev->value.on != rec.value.on) {
-            game::playSound("flashlight.click", rec.actor);
-        }
-    },
-}};
+// step 3: a static StateChannel is safe; it registers itself on first use and needs no cleanup.
+playback::sdk::StateChannel<Light> gLightChannel{
+    "flashlight:light",
+    2, // step 5: version 2
+    {
+        // step 4: replay the recorded player's click. Catch-up / baseline records stay silent.
+        .onRecord = [](playback::sdk::Record<Light> const& rec) {
+            auto const prev = gLightChannel.latest(rec.actor, rec.tick - 1);
+            if (!rec.catchUp && !rec.baseline && prev && prev->value.on != rec.value.on) {
+                game::playSound("flashlight.click", rec.actor);
+            }
+        },
+    }
+};
+
 } // namespace
 
 void onEnable() {}
@@ -81,13 +86,8 @@ void onClientTick() {
     if (gLocalOn) {
         gLocalBrightness = (std::max)(0.2f, gLocalBrightness - 0.1f); // step 5: the beam fades while on
     }
-    // step 3: one state() call per tick. It also registers gLightChannel, which must happen before a
-    // replay starts for records to be delivered. Without Playback it returns nullopt.
     auto const pb = playback::sdk::state();
-    // step 3: write every tick. Writing only on change is not simpler: it also needs a write when a
-    // recording starts or resumes, or a replay of that recording has no value until the next toggle.
-    // One byte per tick is cheap; for large state, write on change plus at recording start.
-    if (pb && pb->isRecording) {
+    if (pb && pb->isRecording()) {
         gLightChannel.write(game::localPlayer(), Light{gLocalOn, gLocalBrightness}); // step 5
     }
 }
@@ -97,13 +97,11 @@ void onRenderFrame(float frameAlpha) {
     for (game::ActorId const actor : game::players()) {
         bool on = actor == game::localPlayer() ? gLocalOn : gRemoteOn[actor];
         float brightness = actor == game::localPlayer() ? gLocalBrightness : 1.0f; // step 5
-        // step 4: in a replay, actors with records (the recorded player) use them; others keep live state.
-        if (pb && pb->isReplayActive) {
-            if (auto const s = gLightChannel.sample(actor, playback::sdk::replayTick(*pb, frameAlpha))) {
+        if (pb && pb->isReplayActive()) {
+            if (auto const s = gLightChannel.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
                 on = s->current.value.on;
                 brightness = s->current.value.brightness; // step 5
-                // step 5: blend from the previous tick's record, one tick behind like entities; alpha is how far
-                // this frame is into the tick.
+                // step 5: blend from the previous tick's record; alpha is how far this frame is into the tick.
                 if (s->previous && s->previous->value.on == on) {
                     brightness = std::lerp(s->previous->value.brightness, brightness, s->alpha);
                 }

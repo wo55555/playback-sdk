@@ -2,13 +2,13 @@
 // The local player's light is client-side only (never sent to the server).
 // Other players' lights arrive in FlashlightPacket from the server.
 //
-// Playback cannot see client-only state, so the mod writes it into a mod data channel.
+// Playback cannot see client-only state, so the mod writes it into a StateChannel.
 // Nothing reads it back yet; step 4 does.
 //
 // manifest.json: "optionalDependencies": [{ "name": "playback" }] (see step 1)
 
 #include "game.hpp"
-#include "playback.hpp" // step 1
+#include "playback_sdk.hpp" // step 1
 
 #include <unordered_map>
 
@@ -24,9 +24,9 @@ struct Light {
 // step 3: how a record is stored. Keep the byte layout fixed once released (step 5 shows how to extend it).
 template <>
 struct playback::sdk::Codec<Light> {
-    static void write(Writer& w, Light const& v) { w.putBool(v.on); }
+    static void write(Writer& w, Light const& v) { w.boolean(v.on); }
     static bool read(Reader& r, Light& v) {
-        v.on = r.getBool();
+        v.on = r.boolean();
         return r.ok();
     }
 };
@@ -36,8 +36,8 @@ namespace {
 bool gLocalOn = false;
 std::unordered_map<game::ActorId, bool> gRemoteOn;
 
-// step 3: a static channel is safe; it registers itself on first use and needs no cleanup.
-playback::sdk::Channel<Light> gLightChannel{"flashlight:light", 1};
+// step 3: a static StateChannel is safe; it registers itself on first use and needs no cleanup.
+playback::sdk::StateChannel<Light> gLightChannel{"flashlight:light", 1};
 
 } // namespace
 
@@ -58,13 +58,11 @@ void onFlashlightPacket(game::FlashlightPacket const& packet) {
 }
 
 void onClientTick() {
-    // step 3: one state() call per tick. It also registers gLightChannel, which must happen before a
-    // replay starts for records to be delivered. Without Playback it returns nullopt.
+    // step 3: one state() call per tick also registers gLightChannel before a replay starts.
+    // Without Playback it returns std::nullopt.
     auto const pb = playback::sdk::state();
-    // step 3: write every tick. Writing only on change is not simpler: it also needs a write when a
-    // recording starts or resumes, or a replay of that recording has no value until the next toggle.
-    // One byte per tick is cheap; for large state, write on change plus at recording start.
-    if (pb && pb->isRecording) {
+    // step 3: write every tick (or use writeIfChanged() when Light defines operator==).
+    if (pb && pb->isRecording()) {
         gLightChannel.write(game::localPlayer(), Light{gLocalOn});
     }
 }

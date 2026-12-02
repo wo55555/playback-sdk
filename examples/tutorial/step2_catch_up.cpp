@@ -9,7 +9,7 @@
 // manifest.json: "optionalDependencies": [{ "name": "playback" }] (see step 1)
 
 #include "game.hpp"
-#include "playback.hpp" // step 1
+#include "playback_sdk.hpp" // step 1
 
 #include <unordered_map>
 

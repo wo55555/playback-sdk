@@ -1,5 +1,5 @@
 set_project("playback-sdk")
-set_version("0.1.0")
+set_version("1.0.0")
 set_xmakever("2.8.2")
 
 add_rules("mode.debug", "mode.release")
@@ -19,6 +19,16 @@ target("playback-sdk-tests")
     add_defines('PLAYBACK_SDK_SOURCE_DIR="' .. path.unix(os.scriptdir()) .. '"')
     add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
 
+-- Verifies dist/playback_sdk.hpp compiles and runs standalone with no -I include.
+target("playback-sdk-dist-test")
+    set_kind("binary")
+    set_default(true)
+    set_languages("c++20")
+    set_runtimes("MD")
+    add_includedirs("dist")
+    add_files("tests/dist_standalone.cpp")
+    add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
+
 target("flashlight-example")
     set_kind("binary")
     set_default(true)
@@ -28,15 +38,16 @@ target("flashlight-example")
     add_files("examples/flashlight/main.cpp")
     add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
 
--- Tutorial steps compile against the single header as a mod would vendor it (no playback-sdk dependency).
+-- Tutorial steps compile against dist/playback_sdk.hpp as a mod vendoring the single header would.
 for step, name in ipairs({"original", "dependency", "catch_up", "record", "replay", "advanced"}) do
     target("tutorial-step" .. (step - 1))
         set_kind("binary")
         set_default(true)
         set_languages("c++20")
         set_runtimes("MD")
-        add_includedirs("include/playback/sdk", "examples/tutorial")
-        add_files("examples/tutorial/step" .. (step - 1) .. "_" .. name .. ".cpp", "tests/tutorial.cpp")
+        add_includedirs("dist", "examples/tutorial")
+        add_files("examples/tutorial/step" .. (step - 1) .. "_" .. name .. ".cpp")
+        add_files("tests/tutorial.cpp", {includedirs = "include"})
         add_defines("TUTORIAL_STEP=" .. (step - 1))
         add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
 end

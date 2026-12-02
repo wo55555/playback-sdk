@@ -2,7 +2,7 @@
 // The local player's light is client-side only (never sent to the server).
 // Other players' lights arrive in FlashlightPacket from the server.
 //
-// step 1: copy playback.hpp into the mod's source tree; it is the only file needed.
+// step 1: copy dist/playback_sdk.hpp into the mod's source tree; it is the only file needed.
 // step 1: declare Playback as optional in the mod's manifest.json so it loads first when installed:
 //   {
 //       "name": "flashlight",
@@ -14,7 +14,7 @@
 //   }
 
 #include "game.hpp"
-#include "playback.hpp" // step 1
+#include "playback_sdk.hpp" // step 1
 
 #include <unordered_map>
 
