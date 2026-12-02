@@ -434,7 +434,8 @@ inline bool isCatchingUp() noexcept {
 }
 
 // Replay time in ticks on the same timeline as Record::tick: state recorded at tick N applies from N.
-// Pass the frame alpha your render hook receives; it is used when Playback has no partial (video export).
+// Playback publishes the frame's partial in preview and export. Pass the frame alpha your render hook
+// receives as a fallback for builds that don't (hasReplayPartial == 0).
 inline double replayTick(State const& s, float frameAlpha = 0.0f) noexcept {
     if (!s.isReplayActive) {
         return 0.0;

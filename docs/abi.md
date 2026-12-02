@@ -1,6 +1,8 @@
+English | [简体中文](abi.zh-CN.md)
+
 # C ABI Reference
 
-This document specifies the C ABI declared in `include/playback/sdk/abi.h` for consumers calling `playback.dll` directly from C, Rust, or other languages without the C++ wrapper.
+This document specifies the C ABI declared in `include/playback/sdk/abi.h` for consumers calling `playback.dll` directly from C, Rust, or other languages without the C++ wrapper. `include/playback/sdk/playback.hpp` embeds `abi.h` verbatim (enforced by tests) so C++ mods can vendor one file; `abi.h` stays separate for C and FFI callers, and the C ABI itself is unchanged.
 
 ## Loading `playback.dll`
 
@@ -58,19 +60,19 @@ Fills `outState` with a snapshot of Playback's current recording and replay stat
 | `isReplayPaused` | `uint8_t` | Non-zero when replay playback is paused. |
 | `isExporting` | `uint8_t` | Non-zero during video export. |
 | `isPreviewing` | `uint8_t` | Non-zero during timeline preview. |
-| `isFirstPersonFollow` | `uint8_t` | Non-zero when following an actor in first-person view. |
+| `isFirstPersonFollow` | `uint8_t` | Non-zero when an actor's first-person view is rendered: follow mode or a first-person camera keyframe, in preview and export. |
 | `isThirdPersonFollow` | `uint8_t` | Non-zero when following an actor in third-person view. |
 | `isFreecam` | `uint8_t` | Non-zero when in free camera mode. |
 | `shouldShowModHud` | `uint8_t` | Non-zero when mod HUD overlays should be shown. |
 | `isHideHudActive` | `uint8_t` | Non-zero when HUD hiding is active. |
-| `hasReplayPartial` | `uint8_t` | Non-zero in preview when `replayPartial` is valid; `0` during export (`isExporting`), where sub-tick fraction comes from the game's native render alpha. |
+| `hasReplayPartial` | `uint8_t` | Non-zero when `replayPartial` holds a valid sub-tick value (both preview and export on current Playback builds; older builds may set `0` during export, falling back to the game's native render alpha). |
 | `reserved0` | `uint8_t[4]` | Padding bytes. Zero-initialize before calling. |
 | `currentTick` | `int32_t` | Editor playhead tick (`0` outside replay). Jumps to a pending seek target and continues advancing during preview freeze tracks. |
 | `totalTicks` | `int32_t` | Total ticks in the active replay. |
 | `replaySpeed` | `float` | Active replay playback speed multiplier. |
 | `replayPartial` | `float` | Sub-tick fraction in `[0.0, 1.0]` when `hasReplayPartial` is non-zero; ramps per tick scaled by `replaySpeed` and holds while paused. Published atomically with `replayClockTick` and `seekGeneration`. |
 | `replayTimeSeconds` | `double` | Editor playhead time in seconds; not smooth during export. |
-| `followedActorRuntimeId` | `int64_t` | Runtime ID of the actor currently followed by the replay camera. |
+| `followedActorRuntimeId` | `int64_t` | Runtime ID of the actor whose view is rendered (follow mode or a camera keyframe subject, in preview and export); 0 for a free camera. |
 | `recordedPlayerRuntimeId` | `int64_t` | Runtime ID of the recorded player in the replay level. |
 | `seekGeneration` | `uint64_t` | Increments on replay start, replay stop, snapshot-reloading seeks (all backward seeks and some long forward seeks), and when bulk catch-up finishes. Does not increment on short forward seeks. Published atomically with `replayClockTick` and `replayPartial`. |
 | `replayClockTick` | `int64_t` | Replay world tick, published atomically with `replayPartial` and `seekGeneration`. Rendered poses are at `(replayClockTick - 1) + partial`. |
