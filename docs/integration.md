@@ -183,6 +183,25 @@ gChannel.onReset([]() {
 - **Late registration:** Records for a channel that was not registered at delivery time are skipped and are only delivered again after the next rewind.
 - **Exception safety:** Exceptions thrown from `decode`, `onRecord`, or `onReset` are caught before returning across the C ABI boundary and increment `decodeErrors()`.
 
+### Detecting Seek Catch-Up Outside `onRecord`
+
+`State::isCatchingUp` and the shortcut `playback::sdk::isCatchingUp()` are `true` while Playback fast-forwards recorded packets and records to reach a seek target. This includes applying a snapshot during a seek and applying the initial snapshot when a replay loads.
+
+Code running during catch-up is rebuilding state. Keep applying state changes, and skip one-shot effects such as sounds, particles, screens, and chat or toast messages.
+
+Inside `onRecord`, `isCatchingUp()` matches `record.catchUp`. Use `isCatchingUp()` in code that does not receive a `Record`, mainly LeviLamina custom packet handlers: Playback records custom packets and replays them to your mod's own handler, including during catch-up.
+
+```cpp
+void onCustomPacket(MyPacket const& pkt) {
+    applyPacketState(pkt);
+    if (!playback::sdk::isCatchingUp()) {
+        playSound(pkt.soundId);
+    }
+}
+```
+
+A seek can span several frames; `isCatchingUp()` stays `true` between frames, including in render callbacks. It returns `false` when Playback is absent and on older Playback builds whose `PlaybackCompatState` is 80 bytes (`isCatchingUp` was added at offset 80, making the struct 88 bytes).
+
 ## Replay Timing and Interpolation
 
 Call `playback::sdk::state()` to read the current `State` snapshot, and use `replayTick()` (or `replaySeconds()`) for animation timing:
@@ -250,13 +269,13 @@ bool getFirstPersonState(MyState& out, float frameAlpha = 0.0f) {
 
 ## Threading
 
-All SDK functions (`available`, `state`, `replayTick`, `replaySeconds`), all `Channel<T>` methods, and all callbacks (`onRecord`, `onReset`) must run on the Minecraft client thread only. This includes render hooks that execute on the client thread, not background render or worker threads. The SDK performs no internal locking.
+All SDK functions (`available`, `state`, `isCatchingUp`, `replayTick`, `replaySeconds`), all `Channel<T>` methods, and all callbacks (`onRecord`, `onReset`) must run on the Minecraft client thread only. This includes render hooks that execute on the client thread, not background render or worker threads. The SDK performs no internal locking.
 
 ## Behaviour Without Playback
 
 When `playback.dll` is not loaded:
 
-- `available()` returns `false`.
+- `available()` and `isCatchingUp()` return `false`.
 - `state()` returns `std::nullopt`.
 - `ensureRegistered()` and `write()` return `false`.
 - `latest()` returns `std::nullopt` and `range()` returns an empty vector.
@@ -317,7 +336,9 @@ Useful `FakePlayback` controls:
 - `setLoaded(false)` — simulate Playback not installed.
 - `setSupported(false)` — simulate an older Playback without mod data exports (`ChannelStatus::Unsupported`).
 - `setRejectRegistrations(true)` — force registration rejection (`ChannelStatus::Rejected`).
-- `deliver(...)` and `deliverRaw(...)` — deliver arbitrary records, wrong versions, truncated payloads, or `catchUp = true`.
+- `deliver(...)` and `deliverRaw(...)` — deliver arbitrary records, wrong versions, truncated payloads, or `catchUp = true`. Delivering a catch-up record also sets `isCatchingUp()` for the duration of `onRecord`.
+- `state().isCatchingUp = true` — simulate seek catch-up when testing custom packet handlers or render callbacks outside `onRecord`.
+- `setReportedStateSize(80)` — simulate an older Playback build whose `PlaybackCompatState` predates `isCatchingUp` (pass `std::nullopt` to restore the full 88-byte struct).
 - `writes()`, `clearWrites()`, `isChannelRegistered(name)`, `registeredChannelCount()` — inspect recorded traffic and registrations.
 
 ## Troubleshooting

@@ -74,6 +74,8 @@ Fills `outState` with a snapshot of Playback's current recording and replay stat
 | `recordedPlayerRuntimeId` | `int64_t` | Runtime ID of the recorded player in the replay level. |
 | `seekGeneration` | `uint64_t` | Increments on replay start, replay stop, snapshot-reloading seeks (all backward seeks and some long forward seeks), and when bulk catch-up finishes. Does not increment on short forward seeks. Published atomically with `replayClockTick` and `replayPartial`. |
 | `replayClockTick` | `int64_t` | Replay world tick, published atomically with `replayPartial` and `seekGeneration`. Rendered poses are at `(replayClockTick - 1) + partial`. |
+| `isCatchingUp` | `uint8_t` | Non-zero while Playback fast-forwards recorded packets and records to reach a seek target, including snapshot application and the initial snapshot when a replay loads. Skip one-shot effects then. Matches the `PLAYBACK_MOD_DATA_FLAG_CATCH_UP` flag on delivered records. Added at offset 80: Playback builds with the 80-byte struct report `structSize` 80 and never write it. |
+| `reserved1` | `uint8_t[7]` | Padding bytes. Zero-initialize before calling. |
 
 ### `playback_compat_register_channel`
 

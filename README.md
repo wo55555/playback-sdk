@@ -1,6 +1,6 @@
 # playback-sdk
 
-Header-only C++20 SDK and stable C ABI for recording and replaying custom client-mod state through Playback, a LeviLamina client mod for Minecraft Bedrock (Windows x64). Mods write opaque per-tick, per-actor records during recording and read them back during replay so custom visuals, animations, and effects match the original session.
+Header-only C++20 SDK and stable C ABI for recording and replaying custom client-mod state through Playback, a LeviLamina client mod for Minecraft Bedrock (Windows x64). Mods write opaque per-tick, per-actor records during recording and read them back during replay so custom visuals, animations, and effects match the original session. Mods can also query replay state directly, such as `playback::sdk::isCatchingUp()` to suppress one-shot effects in custom packet handlers during seeks.
 
 ## Architecture
 
@@ -99,7 +99,7 @@ FlashlightState effectiveState(int64_t actorId, FlashlightState const& liveState
 
 ## Documentation and Examples
 
-- [Integration Guide](docs/integration.md) — lifecycle, actor IDs, versioning, replay queries, timing, testing, and troubleshooting.
+- [Integration Guide](docs/integration.md) — lifecycle, actor IDs, versioning, replay queries, seek catch-up, timing, testing, and troubleshooting.
 - [C ABI Reference](docs/abi.md) — exported functions, struct layouts, memory lifetimes, and compatibility rules for direct C or FFI consumers.
 - Flashlight example — [examples/flashlight/Flashlight.hpp](examples/flashlight/Flashlight.hpp) and [examples/flashlight/main.cpp](examples/flashlight/main.cpp).
 
