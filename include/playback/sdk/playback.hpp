@@ -154,6 +154,8 @@ struct State {
     uint64_t seekGeneration = 0;
     // World tick; pair with replayPartial.
     int64_t replayClockTick = 0;
+    // Playback is fast-forwarding to a seek target; skip one-shot effects. False on Playback builds without it.
+    bool isCatchingUp = false;
 };
 
 inline bool available() noexcept {
@@ -194,7 +196,17 @@ inline std::optional<State> state() noexcept {
     s.recordedPlayerRuntimeId = raw.recordedPlayerRuntimeId;
     s.seekGeneration = raw.seekGeneration;
     s.replayClockTick = raw.replayClockTick;
+    // Older Playback builds report a smaller structSize and do not write fields past it.
+    if (offsetof(PlaybackCompatState, isCatchingUp) + 1 <= raw.structSize) {
+        s.isCatchingUp = raw.isCatchingUp != 0;
+    }
     return s;
+}
+
+// Shortcut for code that does not otherwise read state(), such as custom packet handlers. False without Playback.
+inline bool isCatchingUp() noexcept {
+    auto const s = state();
+    return s && s->isCatchingUp;
 }
 
 // Replay time in ticks on the same timeline as Record::tick: state recorded at tick N applies from N.

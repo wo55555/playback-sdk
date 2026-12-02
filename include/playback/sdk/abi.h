@@ -49,6 +49,10 @@ typedef struct PlaybackCompatState {
     int64_t  recordedPlayerRuntimeId;
     uint64_t seekGeneration;
     int64_t  replayClockTick;
+    // Set while Playback fast-forwards recorded packets and records to reach a seek target. Code running now
+    // rebuilds state; skip one-shot effects such as sounds, particles and screens.
+    uint8_t  isCatchingUp;
+    uint8_t  reserved1[7];
 } PlaybackCompatState;
 
 PLAYBACK_COMPAT_API uint32_t playback_get_compat_api_version(void);

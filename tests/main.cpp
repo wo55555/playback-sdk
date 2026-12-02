@@ -804,6 +804,64 @@ void testVersionedDecode() {
     }
 }
 
+static_assert(offsetof(PlaybackCompatState, replayClockTick) + sizeof(int64_t) == 80);
+static_assert(offsetof(PlaybackCompatState, isCatchingUp) == 80);
+static_assert(sizeof(PlaybackCompatState) == 88);
+
+void testCatchingUp() {
+    {
+        FakePlayback fake;
+        fake.setLoaded(false);
+        CHECK(!isCatchingUp());
+    }
+
+    FakePlayback fake;
+    CHECK(!isCatchingUp());
+    auto const s0 = state();
+    CHECK(s0 && !s0->isCatchingUp);
+
+    fake.state().isCatchingUp = true;
+    auto const s1 = state();
+    CHECK(s1 && s1->isCatchingUp);
+    CHECK(isCatchingUp());
+
+    fake.setReportedStateSize(80u);
+    auto const old = state();
+    CHECK(old && !old->isCatchingUp && old->isReplayActive == fake.state().isReplayActive);
+    CHECK(!isCatchingUp());
+    fake.setReportedStateSize(81u);
+    CHECK(isCatchingUp());
+    fake.setReportedStateSize(std::nullopt);
+    fake.state().isCatchingUp = false;
+    CHECK(!isCatchingUp());
+
+    Channel<MigratedPayload> ch("test:catching_up", 2);
+    CHECK(ch.ensureRegistered());
+    int calls = 0;
+    int agreed = 0;
+    ch.onRecord([&](Record<MigratedPayload> const& rec) {
+        ++calls;
+        auto const s = state();
+        if (s && s->isCatchingUp == rec.catchUp && isCatchingUp() == rec.catchUp) {
+            ++agreed;
+        }
+    });
+    CHECK(fake.deliver("test:catching_up", 1, 5, migratedV2Bytes(1, 1.0f), true));
+    CHECK(!isCatchingUp());
+    CHECK(fake.deliver("test:catching_up", 2, 5, migratedV2Bytes(2, 1.0f), false));
+
+    fake.setRecording(true);
+    fake.setCurrentTick(3);
+    CHECK(ch.write(5, MigratedPayload{3, 1.0f}));
+    fake.setRecording(false);
+    fake.replayAll(true);
+    CHECK(!isCatchingUp());
+    fake.replayAll(false);
+    CHECK(calls == 4);
+    CHECK(agreed == 4);
+    CHECK(!isCatchingUp());
+}
+
 } // namespace
 
 int main() {
@@ -816,6 +874,7 @@ int main() {
     testErrorsDestructorAndExceptionSafety();
     testLocalPlayerMapping();
     testVersionedDecode();
+    testCatchingUp();
 
     std::printf("playback-sdk tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

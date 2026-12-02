@@ -76,6 +76,12 @@ public:
         }
     }
 
+    // Simulates an older Playback that only knows the first `size` bytes of PlaybackCompatState
+    // (80 = before isCatchingUp); nullopt restores the full struct.
+    void setReportedStateSize(std::optional<uint32_t> size) noexcept {
+        reportedStateSize_ = size;
+    }
+
     void setReplayPartial(std::optional<float> partial) noexcept {
         state_.hasReplayPartial = partial.has_value();
         state_.replayPartial = partial.value_or(0.0f);
@@ -121,7 +127,7 @@ public:
         rec.channelVersion = channelVersion;
         rec.size = static_cast<uint32_t>(bytes.size());
         rec.data = bytes.empty() ? nullptr : bytes.data();
-        ch->callbacks.onRecord(ch->callbacks.userData, &rec);
+        invokeOnRecord(*ch, rec);
         return true;
     }
 
@@ -144,7 +150,7 @@ public:
         if (!ch || !ch->callbacks.onRecord) {
             return false;
         }
-        ch->callbacks.onRecord(ch->callbacks.userData, &rec);
+        invokeOnRecord(*ch, rec);
         return true;
     }
 
@@ -219,6 +225,15 @@ private:
         return nullptr;
     }
 
+    // Catch-up records are delivered with isCatchingUp set, as Playback does during a seek.
+    void invokeOnRecord(RegisteredChannel const& ch, PlaybackModDataRecord const& rec) const {
+        bool const catchUp = (rec.flags & PLAYBACK_MOD_DATA_FLAG_CATCH_UP) != 0;
+        bool const prev = deliveringCatchUp_;
+        deliveringCatchUp_ = prev || catchUp;
+        ch.callbacks.onRecord(ch.callbacks.userData, &rec);
+        deliveringCatchUp_ = prev;
+    }
+
     int64_t currentWriteTick() const noexcept {
         return writeTickOverride_.value_or(static_cast<int64_t>(state_.currentTick));
     }
@@ -253,8 +268,11 @@ private:
         full.recordedPlayerRuntimeId = self->state_.recordedPlayerRuntimeId;
         full.seekGeneration = self->state_.seekGeneration;
         full.replayClockTick = self->state_.replayClockTick;
+        full.isCatchingUp = (self->state_.isCatchingUp || self->deliveringCatchUp_) ? 1u : 0u;
 
-        size_t const copySize = (std::min)(static_cast<size_t>(callerSize), sizeof(PlaybackCompatState));
+        size_t const supported = self->reportedStateSize_.value_or(sizeof(PlaybackCompatState));
+        size_t const copySize = (std::min)({static_cast<size_t>(callerSize), sizeof(PlaybackCompatState), supported});
+        full.structSize = static_cast<uint32_t>(copySize);
         std::memcpy(out, &full, copySize);
         return true;
     }
@@ -333,6 +351,8 @@ private:
     State state_{};
     std::optional<int64_t> writeTickOverride_{};
     std::optional<LocalPlayer> localPlayer_{};
+    std::optional<uint32_t> reportedStateSize_{};
+    mutable bool deliveringCatchUp_ = false;
     bool loaded_ = true;
     bool supported_ = true;
     bool rejectRegistrations_ = false;
