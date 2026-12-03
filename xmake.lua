@@ -19,6 +19,15 @@ target("playback-sdk-tests")
     add_defines('PLAYBACK_SDK_SOURCE_DIR="' .. path.unix(os.scriptdir()) .. '"')
     add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
 
+target("playback-sdk-l2-tests")
+    set_kind("binary")
+    set_default(true)
+    set_languages("c++20")
+    set_runtimes("MD")
+    add_deps("playback-sdk")
+    add_files("tests/l2_tests.cpp")
+    add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
+
 -- Verifies dist/playback_sdk.hpp compiles and runs standalone with no -I include.
 target("playback-sdk-dist-test")
     set_kind("binary")
@@ -36,6 +45,15 @@ target("flashlight-example")
     set_runtimes("MD")
     add_deps("playback-sdk")
     add_files("examples/flashlight/main.cpp")
+    add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
+
+target("high-level-example")
+    set_kind("binary")
+    set_default(true)
+    set_languages("c++20")
+    set_runtimes("MD")
+    add_includedirs("dist", "include")
+    add_files("examples/high_level/main.cpp")
     add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
 
 -- Tutorial steps compile against dist/playback_sdk.hpp as a mod vendoring the single header would.

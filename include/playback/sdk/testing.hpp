@@ -100,7 +100,13 @@ public:
     void setExporting(bool exporting) noexcept { setFlag(PLAYBACK_STATE_EXPORTING, exporting); }
     void setPreviewing(bool previewing) noexcept { setFlag(PLAYBACK_STATE_PREVIEWING, previewing); }
     void setCatchingUp(bool catchingUp) noexcept { setFlag(PLAYBACK_STATE_CATCHING_UP, catchingUp); }
+    void setShowModHud(bool show) noexcept { setFlag(PLAYBACK_STATE_SHOW_MOD_HUD, show); }
+    void setHudHidden(bool hidden) noexcept { setFlag(PLAYBACK_STATE_HIDE_HUD_ACTIVE, hidden); }
     void setCameraMode(CameraMode mode) noexcept { state_.cameraMode = mode; }
+    void setFollowedActor(int64_t actorRuntimeId) noexcept { state_.followedActorRuntimeId = actorRuntimeId; }
+    void setReplaySpeed(float speed) noexcept { state_.replaySpeed = speed; }
+    void setReplayTimeSeconds(double seconds) noexcept { state_.replayTimeSeconds = seconds; }
+    void bumpSeekGeneration() noexcept { ++state_.seekGeneration; }
 
     /// Sets both `currentTick` and `playheadTick` on the simulated state.
     void setCurrentTick(int64_t tick) noexcept {

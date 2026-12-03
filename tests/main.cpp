@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1187,37 +1188,228 @@ std::string readFileNormalized(std::string const& path) {
     return normalized;
 }
 
-void testDistSingleHeaderUpToDate() {
-    std::string const root = PLAYBACK_SDK_SOURCE_DIR;
-    std::string const abi = readFileNormalized(root + "/include/playback/sdk/abi.h");
-    std::string const hpp = readFileNormalized(root + "/include/playback/sdk/playback.hpp");
-    std::string const dist = readFileNormalized(root + "/dist/playback_sdk.hpp");
+std::vector<std::string> splitLinesExact(std::string const& text) {
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    for (;;) {
+        size_t const nl = text.find('\n', pos);
+        if (nl == std::string::npos) {
+            lines.push_back(text.substr(pos));
+            break;
+        }
+        lines.push_back(text.substr(pos, nl - pos));
+        pos = nl + 1;
+    }
+    return lines;
+}
 
-    CHECK(!abi.empty());
-    CHECK(!hpp.empty());
-    CHECK(!dist.empty());
+bool isWs(char c) noexcept { return c == ' ' || c == '\t' || c == '\v' || c == '\f'; }
 
-    std::string trimmedAbi = abi;
-    while (!trimmedAbi.empty() && trimmedAbi.back() == '\n') {
-        trimmedAbi.pop_back();
+bool isTrailingCommentOrEnd(std::string_view sv, size_t pos) noexcept {
+    while (pos < sv.size() && isWs(sv[pos])) {
+        ++pos;
+    }
+    return pos == sv.size() || (pos + 1 < sv.size() && sv[pos] == '/' && sv[pos + 1] == '/');
+}
+
+bool isPragmaOnceLine(std::string_view line) noexcept {
+    size_t i = 0;
+    while (i < line.size() && isWs(line[i])) {
+        ++i;
+    }
+    if (i >= line.size() || line[i] != '#') {
+        return false;
+    }
+    ++i;
+    while (i < line.size() && isWs(line[i])) {
+        ++i;
+    }
+    if (line.substr(i, 6) != "pragma") {
+        return false;
+    }
+    i += 6;
+    if (i >= line.size() || !isWs(line[i])) {
+        return false;
+    }
+    while (i < line.size() && isWs(line[i])) {
+        ++i;
+    }
+    if (line.substr(i, 4) != "once") {
+        return false;
+    }
+    i += 4;
+    return isTrailingCommentOrEnd(line, i);
+}
+
+std::optional<std::string> parseLocalInclude(std::string_view line) {
+    size_t i = 0;
+    while (i < line.size() && isWs(line[i])) {
+        ++i;
+    }
+    if (i >= line.size() || line[i] != '#') {
+        return std::nullopt;
+    }
+    ++i;
+    while (i < line.size() && isWs(line[i])) {
+        ++i;
+    }
+    if (line.substr(i, 7) != "include") {
+        return std::nullopt;
+    }
+    i += 7;
+    if (i >= line.size() || !isWs(line[i])) {
+        return std::nullopt;
+    }
+    while (i < line.size() && isWs(line[i])) {
+        ++i;
+    }
+    if (i >= line.size() || line[i] != '"') {
+        return std::nullopt;
+    }
+    ++i;
+    size_t const endQuote = line.find('"', i);
+    if (endQuote == std::string_view::npos || endQuote == i) {
+        return std::nullopt;
+    }
+    std::string target(line.substr(i, endQuote - i));
+    if (!isTrailingCommentOrEnd(line, endQuote + 1)) {
+        return std::nullopt;
+    }
+    return target;
+}
+
+std::string expandSdkHeader(
+    std::string const& sdkDir,
+    std::string const& relName,
+    std::set<std::string>& seen,
+    std::set<std::string>& inProgress,
+    std::vector<std::string>& sources
+) {
+    if (inProgress.count(relName) != 0) {
+        return {};
+    }
+    std::string const raw = readFileNormalized(sdkDir + "/" + relName);
+    if (raw.empty()) {
+        return {};
+    }
+    inProgress.insert(relName);
+
+    if (relName == "abi.h") {
+        inProgress.erase(relName);
+        seen.insert(relName);
+        sources.push_back(relName);
+        std::string trimmed = raw;
+        while (!trimmed.empty() && trimmed.back() == '\n') {
+            trimmed.pop_back();
+        }
+        return trimmed;
     }
 
-    std::string const needle = "#include \"abi.h\"";
-    size_t const pos = hpp.find(needle);
-    CHECK(pos != std::string::npos);
-    CHECK(hpp.find(needle, pos + needle.size()) == std::string::npos);
+    std::vector<std::string> outLines;
+    bool justOmittedInclude = false;
+    for (std::string const& line : splitLinesExact(raw)) {
+        if (isPragmaOnceLine(line)) {
+            justOmittedInclude = true;
+            continue;
+        }
 
-    std::string expected =
+        if (auto incTarget = parseLocalInclude(line)) {
+            std::ifstream probe(sdkDir + "/" + *incTarget, std::ios::binary);
+            if (probe.good()) {
+                if (seen.count(*incTarget) == 0) {
+                    std::string const inlined = expandSdkHeader(sdkDir, *incTarget, seen, inProgress, sources);
+                    outLines.push_back("// <" + *incTarget + ">");
+                    if (!inlined.empty()) {
+                        outLines.push_back(inlined);
+                    }
+                    outLines.push_back("// </" + *incTarget + ">");
+                    justOmittedInclude = false;
+                } else {
+                    justOmittedInclude = true;
+                }
+                continue;
+            }
+        }
+
+        if (line.empty() && justOmittedInclude) {
+            if (outLines.empty() || outLines.back().empty()) {
+                continue;
+            }
+            justOmittedInclude = false;
+        }
+        if (!line.empty()) {
+            justOmittedInclude = false;
+        }
+        outLines.push_back(line);
+    }
+
+    inProgress.erase(relName);
+    seen.insert(relName);
+    sources.push_back(relName);
+
+    std::string joined;
+    for (size_t idx = 0; idx < outLines.size(); ++idx) {
+        if (idx > 0) {
+            joined.push_back('\n');
+        }
+        joined += outLines[idx];
+    }
+    size_t start = 0;
+    while (start < joined.size() && joined[start] == '\n') {
+        ++start;
+    }
+    size_t end = joined.size();
+    while (end > start && joined[end - 1] == '\n') {
+        --end;
+    }
+    return joined.substr(start, end - start);
+}
+
+void testDistSingleHeaderUpToDate() {
+    std::string const root = PLAYBACK_SDK_SOURCE_DIR;
+    std::string const sdkDir = root + "/include/playback/sdk";
+    std::string const dist = readFileNormalized(root + "/dist/playback_sdk.hpp");
+    CHECK(!dist.empty());
+
+    constexpr char const* kExpectedHeaders[] = {
+        "abi.h",
+        "playback.hpp",
+        "schema.hpp",
+        "runtime.hpp",
+        "sync.hpp",
+        "sdk.hpp",
+    };
+    for (char const* hdr : kExpectedHeaders) {
+        CHECK(!readFileNormalized(sdkDir + "/" + hdr).empty());
+    }
+
+    std::set<std::string> seen;
+    std::set<std::string> inProgress;
+    std::vector<std::string> sources;
+    std::string const body = expandSdkHeader(sdkDir, "sdk.hpp", seen, inProgress, sources);
+
+    CHECK(inProgress.empty());
+    for (char const* hdr : kExpectedHeaders) {
+        CHECK(seen.count(hdr) == 1);
+    }
+
+    // Verify all 6 header include guards are present in the generated output.
+    CHECK(dist.find("#ifndef PLAYBACK_ABI_H") != std::string::npos);
+    CHECK(dist.find("#ifndef PLAYBACK_SDK_HPP") != std::string::npos);
+    CHECK(dist.find("#ifndef PLAYBACK_SDK_SCHEMA_HPP") != std::string::npos);
+    CHECK(dist.find("#ifndef PLAYBACK_SDK_RUNTIME_HPP") != std::string::npos);
+    CHECK(dist.find("#ifndef PLAYBACK_SDK_SYNC_HPP") != std::string::npos);
+    CHECK(dist.find("#ifndef PLAYBACK_SDK_SDK_HPP") != std::string::npos);
+
+    std::string banner =
         "// GENERATED FILE — DO NOT EDIT\n"
-        "// Generated by scripts/generate_single_header.py from:\n"
-        "//   - include/playback/sdk/abi.h\n"
-        "//   - include/playback/sdk/playback.hpp\n\n";
-    expected += hpp.substr(0, pos);
-    expected += "// <abi.h>\n";
-    expected += trimmedAbi;
-    expected += "\n// </abi.h>";
-    expected += hpp.substr(pos + needle.size());
+        "// Generated by scripts/generate_single_header.py from:\n";
+    for (std::string const& src : sources) {
+        banner += "//   - include/playback/sdk/" + src + "\n";
+    }
+    banner += "\n#pragma once\n\n";
 
+    std::string const expected = body.empty() ? banner : (banner + body + "\n");
     CHECK(dist == expected);
 }
 

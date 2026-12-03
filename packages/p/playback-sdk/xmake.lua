@@ -49,4 +49,30 @@ package("playback-sdk")
                 (void)playback::sdk::available();
             }
         ]]}, {configs = {languages = "c++20"}}))
+
+        assert(package:check_cxxsnippets({test = [[
+            #include <playback/sdk/sdk.hpp>
+
+            struct SdkSampleState {
+                int32_t value = 0;
+                bool operator==(SdkSampleState const&) const = default;
+            };
+
+            template <>
+            struct playback::sdk::Codec<SdkSampleState> {
+                static void write(playback::sdk::Writer& w, SdkSampleState const& v) { w.i32(v.value); }
+                static bool read(playback::sdk::Reader& r, SdkSampleState& out) {
+                    out.value = r.i32();
+                    return r.ok();
+                }
+            };
+
+            void testSdk() {
+                using SchemaCheck = playback::sdk::Schema<SdkSampleState>;
+                using LocalVarCheck = playback::sdk::LocalVar<SdkSampleState>;
+                using ClockCheck = playback::sdk::TimelineClock;
+                (void)sizeof(ClockCheck);
+                (void)playback::sdk::runMode();
+            }
+        ]]}, {configs = {languages = "c++20"}}))
     end)

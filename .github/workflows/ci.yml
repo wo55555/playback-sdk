@@ -14,6 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify single header
+        run: python scripts/generate_single_header.py --check
+
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -27,8 +30,17 @@ jobs:
       - name: Tests
         run: xmake run playback-sdk-tests
 
+      - name: L2 tests
+        run: xmake run playback-sdk-l2-tests
+
+      - name: Dist standalone test
+        run: xmake run playback-sdk-dist-test
+
       - name: Flashlight example
         run: xmake run flashlight-example
+
+      - name: High-level example
+        run: xmake run high-level-example
 
       - name: Tutorial steps
         run: foreach ($step in 0..5) { xmake run tutorial-step$step; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
