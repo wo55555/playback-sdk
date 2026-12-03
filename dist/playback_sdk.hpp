@@ -1232,9 +1232,9 @@ protected:
         ResetCallback onReset
     ) noexcept(std::is_nothrow_move_constructible_v<std::string>)
         : ChannelBase(&ChannelCore::registerThunk)
+        , encode_(std::move(encode))
         , name_(std::move(name))
         , version_(version)
-        , encode_(std::move(encode))
         , decode_(std::move(decode))
         , versionedDecode_(versionedDecode)
         , onReset_(std::move(onReset)) {}
@@ -2548,6 +2548,7 @@ template <class T>
     requires detail::HasSchema<T>
 struct Codec<T> {
     static void write(Writer& w, T const& value) {
+        (void)detail::schemaVersion<T>();
         std::apply(
             [&](auto const&... specs) {
                 if constexpr (sizeof...(specs) == 0) {
@@ -2710,6 +2711,7 @@ inline T blend(T const& prev, T const& curr, float alpha) {
     if constexpr (detail::HasLerp<T>) {
         return static_cast<T>(Lerp<T>::blend(prev, curr, t));
     } else if constexpr (detail::HasSchema<T>) {
+        (void)detail::schemaVersion<T>();
         T out = curr;
         std::apply(
             [&](auto const&... specs) {

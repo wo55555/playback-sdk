@@ -928,9 +928,9 @@ protected:
         ResetCallback onReset
     ) noexcept(std::is_nothrow_move_constructible_v<std::string>)
         : ChannelBase(&ChannelCore::registerThunk)
+        , encode_(std::move(encode))
         , name_(std::move(name))
         , version_(version)
-        , encode_(std::move(encode))
         , decode_(std::move(decode))
         , versionedDecode_(versionedDecode)
         , onReset_(std::move(onReset)) {}

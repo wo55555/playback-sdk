@@ -714,6 +714,14 @@ void testLerpAndBlend() {
         ConditionalLight diffB{true, 1.0f};
         ConditionalLight diffMid = blend(diffA, diffB, 0.5f);
         CHECK(diffMid.on == true && nearF(diffMid.brightness, 1.0f));
+
+        // Schema<ConditionalLight> codec still works alongside custom Lerp<ConditionalLight>.
+        Writer w;
+        Codec<ConditionalLight>::write(w, sameMid);
+        Reader r(w.data(), w.size());
+        ConditionalLight decoded{};
+        CHECK(Codec<ConditionalLight>::read(r, decoded, Schema<ConditionalLight>::version) && r.eof());
+        CHECK(decoded.on == sameMid.on && nearF(decoded.brightness, sameMid.brightness));
     }
 }
 
