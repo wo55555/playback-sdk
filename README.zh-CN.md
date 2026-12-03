@@ -4,6 +4,9 @@
 
 面向 Playback（Minecraft Bedrock Windows x64 与 Android / Linux 的 LeviLamina 客户端录像 mod）的纯头文件 C++20 SDK 与稳定 V1 C ABI。只需将生成的单个头文件 `dist/playback_sdk.hpp` 复制到你的 mod 源码中，无需链接任何库；玩家也无需额外下载 SDK。
 
+> [!NOTE]
+> `v1.0.0-alpha.1` 为 SemVer 预发布版本：V1 C ABI（[`abi.h`](include/playback/sdk/abi.h)）已冻结并与 Playback 保持同步，L2 C++20 接口在 `1.0.0` 正式版之前的 alpha/beta 阶段仍可能会继续打磨易用性。详见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/wo55555/playback-sdk/releases)。
+
 ## 你的 mod 需要接入吗？
 
 在动手写代码之前，先对照以下三个层级判断你的功能需要做到哪一步。
@@ -104,7 +107,7 @@ Light renderLight(int64_t actor, Light const& live, float frameAlpha) {
 
 ```lua
 add_repositories("playback-sdk https://github.com/wo55555/playback-sdk")
-add_requires("playback-sdk")
+add_requires("playback-sdk 1.0.0-alpha.1") -- v1.0.0-alpha.1 预发布版本
 
 target("my-mod")
     set_languages("c++20")
@@ -156,6 +159,7 @@ target("my-mod")
 - [C ABI 参考](docs/abi.zh-CN.md)：`playback_acquire_api`、`PlaybackApiV1`、`PlaybackState`、`PlaybackRecord`、`PlaybackChannelDesc`、内存生命周期与兼容性规则。
 - 示例代码：[examples/high_level/main.cpp](examples/high_level/main.cpp)（L2 高级用法示例）、[examples/tutorial/](examples/tutorial/)、[examples/flashlight/](examples/flashlight/)（[Flashlight.hpp](examples/flashlight/Flashlight.hpp)、[main.cpp](examples/flashlight/main.cpp)）。
 - [贡献指南](CONTRIBUTING.md)：分层架构、设计不变量、本地 MSVC/`clang-cl` 构建测试以及单头文件重新生成流程。
+- [更新日志](CHANGELOG.md)：各版本发布说明与变更记录。
 
 ## 许可证
 

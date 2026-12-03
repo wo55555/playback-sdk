@@ -4,6 +4,9 @@ English | [简体中文](README.zh-CN.md)
 
 Header-only C++20 SDK and stable V1 C ABI for recording and replaying custom client-mod state and events through Playback, a LeviLamina client mod for Minecraft Bedrock (Windows x64 & Android / Linux). Vendor one generated header (`dist/playback_sdk.hpp`) into your mod with nothing to link; players do not install the SDK.
 
+> [!NOTE]
+> `v1.0.0-alpha.1` is a SemVer pre-release: the V1 C ABI ([`abi.h`](include/playback/sdk/abi.h)) is frozen and synced with Playback, while the L2 C++20 API may refine ergonomics during alpha/beta before `1.0.0`. See [CHANGELOG.md](CHANGELOG.md) and [GitHub Releases](https://github.com/wo55555/playback-sdk/releases).
+
 ## Do you need it?
 
 Check which tier fits your feature before writing any integration code.
@@ -104,7 +107,7 @@ Add this repository as an xmake package repository (recipe in `packages/p/playba
 
 ```lua
 add_repositories("playback-sdk https://github.com/wo55555/playback-sdk")
-add_requires("playback-sdk")
+add_requires("playback-sdk 1.0.0-alpha.1") -- v1.0.0-alpha.1 pre-release
 
 target("my-mod")
     set_languages("c++20")
@@ -156,6 +159,7 @@ When Playback is not loaded, every SDK call is a safe no-op:
 - [C ABI Reference](docs/abi.md) — `playback_acquire_api`, `PlaybackApiV1`, `PlaybackState`, `PlaybackRecord`, `PlaybackChannelDesc`, memory lifetimes, and compatibility rules for C/FFI consumers.
 - Examples: [examples/high_level/main.cpp](examples/high_level/main.cpp) (L2 showcase), [examples/tutorial/](examples/tutorial/), and [examples/flashlight/](examples/flashlight/) ([Flashlight.hpp](examples/flashlight/Flashlight.hpp), [main.cpp](examples/flashlight/main.cpp)).
 - [Contributing](CONTRIBUTING.md) — layered architecture, design invariants, local MSVC/`clang-cl` builds, and single-header regeneration.
+- [Changelog](CHANGELOG.md) — release notes and version history.
 
 ## License
 

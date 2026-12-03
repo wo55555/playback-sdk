@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify single header
+        run: python scripts/generate_single_header.py --check
+
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Configure
+        run: xmake f -y -m release --toolchain=msvc
+
+      - name: Build
+        run: xmake -y
+
+      - name: Tests
+        run: xmake run playback-sdk-tests
+
+      - name: L2 tests
+        run: xmake run playback-sdk-l2-tests
+
+      - name: Dist standalone test
+        run: xmake run playback-sdk-dist-test
+
+      - name: Flashlight example
+        run: xmake run flashlight-example
+
+      - name: High-level example
+        run: xmake run high-level-example
+
+      - name: Tutorial steps
+        shell: pwsh
+        run: foreach ($step in 0..5) { xmake run tutorial-step$step; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+
+      - name: Package release assets
+        shell: pwsh
+        run: |
+          @'
+          import hashlib
+          import pathlib
+          import shutil
+
+          out_dir = pathlib.Path("release-assets")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          sources = [
+              pathlib.Path("dist/playback_sdk.hpp"),
+              pathlib.Path("include/playback/sdk/abi.h"),
+          ]
+          checksum_lines = []
+          for src in sources:
+              dst = out_dir / src.name
+              shutil.copy2(src, dst)
+              digest = hashlib.sha256(dst.read_bytes()).hexdigest().lower()
+              checksum_lines.append(f"{digest}  {dst.name}")
+
+          sums_path = out_dir / "SHA256SUMS.txt"
+          with sums_path.open("w", encoding="utf-8", newline="\n") as f:
+              f.write("\n".join(checksum_lines) + "\n")
+          '@ | python -
+
+      - name: Prepare release notes
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          @'
+          import os
+          import pathlib
+          import re
+
+          ref_name = os.environ.get("REF_NAME", "").strip()
+          version = ref_name[1:] if ref_name.startswith("v") else ref_name
+
+          notes = ""
+          changelog = pathlib.Path("CHANGELOG.md")
+          if changelog.is_file() and version:
+              text = changelog.read_text(encoding="utf-8").replace("\r\n", "\n")
+              heading_re = re.compile(
+                  rf"^##\s+(?:\[)?v?{re.escape(version)}(?:\])?(?:\s|$|[-–—])"
+              )
+              lines = text.splitlines()
+              collecting = False
+              captured = []
+              for line in lines:
+                  if not collecting:
+                      if heading_re.match(line):
+                          collecting = True
+                  else:
+                      if re.match(r"^##\s+", line) or re.match(r"^\[[^\]]+\]:\s+", line):
+                          break
+                      captured.append(line)
+              notes = "\n".join(captured).strip()
+
+          if not notes:
+              label = ref_name or version or "release"
+              notes = "\n".join([
+                  f"Release `playback-sdk` `{label}`.",
+                  "",
+                  "### Assets",
+                  "- `playback_sdk.hpp` — single-header C++20 SDK (`dist/playback_sdk.hpp`)",
+                  "- `abi.h` — stable V1 C ABI header (`include/playback/sdk/abi.h`)",
+                  "- `SHA256SUMS.txt` — SHA-256 checksums for release assets",
+              ])
+
+          with open("release-notes.md", "w", encoding="utf-8", newline="\n") as f:
+              f.write(notes + "\n")
+          '@ | python -
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: playback-sdk ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') || startsWith(github.ref_name, 'v0.') }}
+          body_path: release-notes.md
+          files: |
+            release-assets/playback_sdk.hpp
+            release-assets/abi.h
+            release-assets/SHA256SUMS.txt

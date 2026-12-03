@@ -4,6 +4,7 @@ package("playback-sdk")
     set_description("Header-only C++20 SDK and stable V1 C ABI for Playback mod data channels (Minecraft Bedrock replay mod).")
 
     add_urls("https://github.com/wo55555/playback-sdk.git")
+    add_versions("1.0.0-alpha.1", "v1.0.0-alpha.1")
 
     on_install(function (package)
         os.cp("include", package:installdir())
