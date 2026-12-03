@@ -32,8 +32,8 @@ Still apply the state change unconditionally. Without this check, seeking a repl
 
 Use channels for data that exists only on the local client and is never sent over the network:
 
-- **`playback::sdk::StateChannel<T>`** (`PLAYBACK_CHANNEL_STATE`): persistent per-actor or global state (flashlight state, first-person animation state, HUD mode). Playback automatically snapshots the latest payload per `(channel, actor)` at every replay chunk boundary and replays active state on late join. Supports `writeIfChanged()` deduplication, `latest()`, and sub-tick `sample()`.
-- **`playback::sdk::EventChannel<T>`** (`PLAYBACK_CHANNEL_EVENT`): one-shot edge-triggered effects (sounds, particles, flashes, impulses). Never snapshotted at chunk boundaries, silently drops catch-up events during seeks by default (`deliverCatchUp = false`), and keeps zero history overhead unless opted in (`retainHistory = true`).
+- **`playback::sdk::StateChannel<T>`** (`PLAYBACK_CHANNEL_STATE`): persistent per-actor or global state (flashlight state, first-person animation state, HUD mode). Playback automatically snapshots the latest payload per `(channel, actor)` at every replay chunk boundary and replays active state on late join. Supports `writeIfChanged()` deduplication, `latest()` / `latestAt()` / `range()` queries, and sub-tick `sample()` (plus `*Global` variants).
+- **`playback::sdk::EventChannel<T>`** (`PLAYBACK_CHANNEL_EVENT`): one-shot edge-triggered effects (sounds, particles, flashes, impulses). Never snapshotted at chunk boundaries, silently drops catch-up events during seeks by default (`deliverCatchUp = false`), and keeps zero history overhead unless opted in (`retainHistory = true`, queried via `history()` / `globalHistory()`).
 
 ## Quick Start
 
@@ -53,13 +53,17 @@ struct playback::sdk::Codec<Light> {
 
 playback::sdk::StateChannel<Light> gLight{"mymod:light", 1};
 
+// Call every client tick (not only while recording) so writeIfChanged()
+// automatically clears its deduplication cache when recording stops.
+// Pass the live local player's runtime ID; Playback remaps it to
+// State::recordedPlayerRuntimeId during replay.
 void onClientTick(int64_t localPlayer, bool liveOn) {
     gLight.writeIfChanged(localPlayer, {liveOn});
 }
 
 bool renderOn(int64_t actor, bool liveOn, float frameAlpha) {
-    if (auto const pb = playback::sdk::state(); pb && pb->isReplayActive()) {
-        if (auto const s = gLight.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
+    if (auto const pb = playback::sdk::state(); pb && pb->isReplaying()) {
+        if (auto const s = gLight.sample(actor, pb->interpolatedTick(frameAlpha))) {
             return s->current.value.on;
         }
     }
@@ -112,10 +116,13 @@ When Playback is not loaded, every SDK call is a safe no-op:
 | --- | --- |
 | `available()` / `isRecording()` / `isReplaying()` / `isCatchingUp()` | `false` |
 | `state()` | `std::nullopt` |
-| `StateChannel::write()` / `writeIfChanged()` / `hasRecords()` / `isRegistered()` | `false` |
-| `StateChannel::latest()` / `sample()` | `std::nullopt` |
-| `StateChannel::range()` | empty `std::vector` |
-| `EventChannel::write()` / `hasHistory()` / `isRegistered()` | `false` |
+| `registerPendingChannels()` | no-op (client thread) |
+| `StateChannel::write()` / `writeIfChanged()` / `hasAnyRecords()` / `hasRecords(actor)` / `isRegistered()` | `false` |
+| `StateChannel::latest(actor)` / `latestGlobal()` / `latestAt(actor, tick)` / `latestGlobalAt(tick)` / `sample(actor, t)` / `sampleGlobal(t)` | `std::nullopt` |
+| `StateChannel::range(actor, from, to)` | empty `std::vector` |
+| `StateChannel::clearRecords()` | clears local store (no-op when empty) |
+| `EventChannel::write()` / `hasAnyHistory()` / `hasHistory(actor)` / `isRegistered()` | `false` |
+| `EventChannel::history(actor)` / `globalHistory()` | empty `std::vector` |
 | `StateChannel::status()` / `EventChannel::status()` | `ChannelStatus::NotLoaded` |
 
 ## Documentation and Examples

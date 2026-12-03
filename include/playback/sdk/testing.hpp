@@ -102,9 +102,9 @@ public:
     void setCatchingUp(bool catchingUp) noexcept { setFlag(PLAYBACK_STATE_CATCHING_UP, catchingUp); }
     void setCameraMode(CameraMode mode) noexcept { state_.cameraMode = mode; }
 
-    // Sets both worldTick and playheadTick.
+    /// Sets both `currentTick` and `playheadTick` on the simulated state.
     void setCurrentTick(int64_t tick) noexcept {
-        state_.worldTick = tick;
+        state_.currentTick = tick;
         state_.playheadTick = static_cast<int32_t>(tick);
     }
 
@@ -138,10 +138,11 @@ public:
 
     void setRejectRegistrations(bool reject) noexcept { rejectRegistrations_ = reject; }
 
-    // Snapshots the latest state payload per (StateChannel, actor) at the current tick as a replay chunk boundary.
+    /// Snapshots the latest state payload per (`StateChannel`, actor) at `state().currentTick` as a replay chunk boundary.
+    /// Returns the 0-based index of the captured chunk snapshot.
     size_t captureChunkBaseline() {
         ChunkSnapshot snap{};
-        snap.startTick = state_.worldTick;
+        snap.startTick = state_.currentTick;
         snap.writeStartIndex = writes_.size();
         for (auto const& [channelName, actors] : recordingLatestState_) {
             for (auto const& [actorId, entry] : actors) {
@@ -160,9 +161,10 @@ public:
     size_t chunkCount() const noexcept { return chunks_.size(); }
     std::vector<ChunkSnapshot> const& chunks() const noexcept { return chunks_; }
 
-    // Resets all channels, delivers chunk baselines with BASELINE|CATCH_UP, then replays chunk delta records.
-    // When targetTick is omitted, replays all delta records in that chunk with CATCH_UP.
-    // When targetTick is specified, replays records up to targetTick (tick < targetTick as CATCH_UP; tick == targetTick normal).
+    /// Resets all registered channels, delivers chunk baselines with `PLAYBACK_RECORD_BASELINE | PLAYBACK_RECORD_CATCH_UP`,
+    /// then replays chunk delta records.
+    /// When `targetTick` is omitted, replays all delta records in that chunk with `PLAYBACK_RECORD_CATCH_UP`.
+    /// When `targetTick` is specified, replays records up to `targetTick` (`tick < targetTick` as catch-up; `tick == targetTick` normal).
     bool seekToChunk(size_t chunkIndex, std::optional<int64_t> targetTick = std::nullopt) {
         if (chunkIndex >= chunks_.size()) {
             return false;
@@ -253,7 +255,7 @@ public:
         return true;
     }
 
-    // Delivers all captured writes at `tick` and sets worldTick/playheadTick to `tick`.
+    /// Delivers all captured writes at `tick` and sets `currentTick`/`playheadTick` to `tick`.
     void deliverTick(int64_t tick, bool catchUp = false) {
         setCurrentTick(tick);
         uint32_t const flags = catchUp ? PLAYBACK_RECORD_CATCH_UP : PLAYBACK_RECORD_NONE;
@@ -268,8 +270,8 @@ public:
         }
     }
 
-    // Advances worldTick by 1 and delivers all captured writes at the new worldTick.
-    void advanceTick(bool catchUp = false) { deliverTick(state_.worldTick + 1, catchUp); }
+    /// Advances `currentTick` by 1 and delivers all captured writes at the new `currentTick`.
+    void advanceTick(bool catchUp = false) { deliverTick(state_.currentTick + 1, catchUp); }
 
     void replayAll(bool catchUp = false) {
         uint32_t const flags = catchUp ? PLAYBACK_RECORD_CATCH_UP : PLAYBACK_RECORD_NONE;
@@ -442,7 +444,7 @@ private:
         full.replaySpeed = self->state_.replaySpeed;
         full.tickAlpha = self->state_.tickAlpha;
         full.replayTimeSeconds = self->state_.replayTimeSeconds;
-        full.worldTick = self->state_.worldTick;
+        full.currentTick = self->state_.currentTick;
         full.followedActorRuntimeId = self->state_.followedActorRuntimeId;
         full.recordedPlayerRuntimeId = self->state_.recordedPlayerRuntimeId;
         full.seekGeneration = self->state_.seekGeneration;
@@ -537,7 +539,7 @@ private:
 
         if (ch->desc.kind == PLAYBACK_CHANNEL_STATE) {
             auto& entry = self->recordingLatestState_[ch->name][remappedActor];
-            entry.tick = self->state_.worldTick;
+            entry.tick = self->state_.currentTick;
             entry.channelVersion = ch->desc.version;
             entry.bytes = bytes;
         }
@@ -545,7 +547,7 @@ private:
         self->writes_.push_back(CapturedWrite{
             ch->name,
             ch->desc.kind,
-            self->state_.worldTick,
+            self->state_.currentTick,
             remappedActor,
             ch->desc.version,
             std::move(bytes),

@@ -3,6 +3,7 @@
 #include "playback/sdk/playback.hpp"
 #include "playback/sdk/testing.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -31,7 +33,7 @@ static_assert(offsetof(PlaybackState, totalTicks) == 20);
 static_assert(offsetof(PlaybackState, replaySpeed) == 24);
 static_assert(offsetof(PlaybackState, tickAlpha) == 28);
 static_assert(offsetof(PlaybackState, replayTimeSeconds) == 32);
-static_assert(offsetof(PlaybackState, worldTick) == 40);
+static_assert(offsetof(PlaybackState, currentTick) == 40);
 static_assert(offsetof(PlaybackState, followedActorRuntimeId) == 48);
 static_assert(offsetof(PlaybackState, recordedPlayerRuntimeId) == 56);
 static_assert(offsetof(PlaybackState, seekGeneration) == 64);
@@ -42,6 +44,9 @@ static_assert(PLAYBACK_CHANNEL_EVENT == 1u);
 static_assert(PLAYBACK_RECORD_NONE == 0u);
 static_assert(PLAYBACK_RECORD_CATCH_UP == 1u);
 static_assert(PLAYBACK_RECORD_BASELINE == 2u);
+static_assert(playback::sdk::kGlobalActorId == 0);
+static_assert(std::is_same_v<playback::sdk::StateChannel<int>::Options, playback::sdk::StateChannelOptions<int>>);
+static_assert(std::is_same_v<playback::sdk::EventChannel<int>::Options, playback::sdk::EventChannelOptions<int>>);
 
 namespace {
 
@@ -105,6 +110,10 @@ struct SoundEvent {
     float volume = 1.0f;
 
     bool operator==(SoundEvent const&) const = default;
+};
+
+struct ThrowingCodecPayload {
+    int32_t value = 0;
 };
 
 } // namespace
@@ -191,6 +200,16 @@ struct playback::sdk::Codec<SoundEvent> {
     }
 };
 
+template <>
+struct playback::sdk::Codec<ThrowingCodecPayload> {
+    static void write(Writer& w, ThrowingCodecPayload const& v) { w.i32(v.value); }
+    static bool read(Reader& r, ThrowingCodecPayload& out) {
+        (void)r;
+        (void)out;
+        throw std::runtime_error("boom Codec::read");
+    }
+};
+
 namespace {
 
 using namespace playback::sdk;
@@ -257,12 +276,12 @@ void testStateFlagsCameraModeAndInterpolatedTick() {
     CHECK(s->apiVersion == PLAYBACK_API_VERSION);
     CHECK(s->isRecording());
     CHECK(!s->isRecordingPaused());
-    CHECK(s->isReplayActive());
+    CHECK(s->isReplaying());
     CHECK(s->isReplayPaused());
     CHECK(s->isExporting());
-    CHECK(s->isPreviewing());
+    CHECK(s->isCameraPreviewing());
     CHECK(s->shouldShowModHud());
-    CHECK(s->isHideHudActive());
+    CHECK(s->isHudHidden());
     CHECK(s->hasTickAlpha());
     CHECK(s->isCatchingUp());
     CHECK(s->cameraMode == CameraMode::FirstPerson);
@@ -274,11 +293,11 @@ void testStateFlagsCameraModeAndInterpolatedTick() {
     CHECK(s->replaySpeed == 0.5f);
     CHECK(s->tickAlpha == 0.25f);
     CHECK(s->replayTimeSeconds == 6.0);
-    CHECK(s->worldTick == 120);
+    CHECK(s->currentTick == 120);
     CHECK(s->followedActorRuntimeId == 77);
     CHECK(s->recordedPlayerRuntimeId == 9001);
     CHECK(s->seekGeneration == 3);
-    CHECK(std::fabs(s->interpolatedWorldTick() - 120.25) < 1e-9);
+    CHECK(std::fabs(s->interpolatedTick() - 120.25) < 1e-9);
 
     CHECK(isRecording());
     CHECK(isReplaying());
@@ -291,19 +310,35 @@ void testStateFlagsCameraModeAndInterpolatedTick() {
     fake.setCameraMode(CameraMode::None);
     CHECK(!state()->isFreecam() && !state()->isFirstPerson() && !state()->isThirdPerson());
 
-    // Without HAS_TICK_ALPHA, interpolatedWorldTick() returns double(worldTick).
+    // Without HAS_TICK_ALPHA, interpolatedTick() returns double(currentTick).
     fake.setTickAlpha(std::nullopt);
     CHECK(!state()->hasTickAlpha());
-    CHECK(state()->interpolatedWorldTick() == 120.0);
-    CHECK(std::fabs(state()->interpolatedWorldTick(0.75f) - 120.75) < 1e-9);
+    CHECK(state()->interpolatedTick() == 120.0);
+    CHECK(std::fabs(state()->interpolatedTick(0.75f) - 120.75) < 1e-9);
+
+    // Raw getState accepts structSize == 0 (treated as sizeof(PlaybackState)) and rejects NULL / undersized headers.
+    auto const* rawApi = playback::sdk::detail::apiOverride();
+    CHECK(rawApi != nullptr && rawApi->getState != nullptr);
+    PlaybackState rawZero{};
+    rawZero.structSize = 0;
+    CHECK(rawApi->getState(&rawZero));
+    CHECK(rawZero.structSize == sizeof(PlaybackState));
+    CHECK(rawZero.apiVersion == PLAYBACK_API_VERSION);
+    CHECK(rawZero.currentTick == 120);
+    CHECK(rawZero.seekGeneration == 3);
+
+    PlaybackState rawTooSmall{};
+    rawTooSmall.structSize = 4;
+    CHECK(!rawApi->getState(&rawTooSmall));
+    CHECK(!rawApi->getState(nullptr));
 
     // Partial PlaybackState structSize reporting zeroes fields past reported size.
-    fake.setReportedStateSize(static_cast<uint32_t>(offsetof(PlaybackState, worldTick)));
+    fake.setReportedStateSize(static_cast<uint32_t>(offsetof(PlaybackState, currentTick)));
     auto const partial = state();
     CHECK(partial.has_value());
     CHECK(partial->apiVersion == PLAYBACK_API_VERSION);
     CHECK(partial->playheadTick == 120);
-    CHECK(partial->worldTick == 0);
+    CHECK(partial->currentTick == 0);
     CHECK(partial->recordedPlayerRuntimeId == 0);
     CHECK(partial->seekGeneration == 0);
     fake.setReportedStateSize(std::nullopt);
@@ -486,21 +521,23 @@ void testStateChannelWriteIfChangedLatestSampleAndMigration() {
     fake.setCurrentTick(20);
     CHECK(ch.writeIfChanged(42, p2));
 
-    // Replay & queries: latest(actor), latest(actor, tick), sample(), hasRecords(), clearStore().
+    // Replay & queries: hasAnyRecords(), hasRecords(actor), latest(actor), latestAt(actor, tick), sample(), clearRecords().
     fake.setRecording(false);
     fake.setReplay(true);
     fake.replayAll();
 
-    CHECK(ch.hasRecords());
+    CHECK(ch.hasAnyRecords());
     CHECK(ch.hasRecords(9001));
-    CHECK(ch.hasRecords(0));
+    CHECK(ch.hasRecords(kGlobalActorId));
     CHECK(!ch.hasRecords(999));
 
     auto const latestAny = ch.latest(9001);
     CHECK(latestAny.has_value() && latestAny->tick == 20 && latestAny->value == p2);
-    auto const latestAt10 = ch.latest(9001, 10);
+    auto const latestAt10 = ch.latestAt(9001, 10);
     CHECK(latestAt10.has_value() && latestAt10->tick == 10 && latestAt10->value == p1);
-    CHECK(!ch.latest(9001, 9).has_value());
+    CHECK(!ch.latestAt(9001, 9).has_value());
+    auto const range10to12 = ch.range(9001, 10, 12);
+    CHECK(range10to12.size() == 3 && range10to12[0].tick == 10 && range10to12[1].tick == 11 && range10to12[2].tick == 12);
 
     // Sample interpolation at tick 11.25 (current=11, previous=10, alpha=0.25).
     auto const s11 = ch.sample(9001, 11.25);
@@ -517,8 +554,8 @@ void testStateChannelWriteIfChangedLatestSampleAndMigration() {
     CHECK(!ch.sample(9001, -0.5).has_value());
     CHECK(!ch.sample(9001, std::numeric_limits<double>::quiet_NaN()).has_value());
 
-    ch.clearStore();
-    CHECK(!ch.hasRecords());
+    ch.clearRecords();
+    CHECK(!ch.hasAnyRecords());
 
     // Versioned Codec<T> & version preference & callable codecs.
     StateChannel<MigratedPayload> migrated{"test:migrated", 2};
@@ -528,10 +565,10 @@ void testStateChannelWriteIfChangedLatestSampleAndMigration() {
     CHECK(fake.deliver("test:migrated", 3, 5, 3u, encodeMigratedV2(99, 3.5f))); // rejected by codec -> decodeError
     CHECK(migrated.decodeErrors() == 1u);
 
-    auto const m1 = migrated.latest(5, 1);
-    CHECK(m1 && m1->version == 1u && m1->value.count == 77 && m1->value.scale == 1.0f);
-    auto const m2 = migrated.latest(5, 2);
-    CHECK(m2 && m2->version == 2u && m2->value.count == 88 && m2->value.scale == 2.5f);
+    auto const m1 = migrated.latestAt(5, 1);
+    CHECK(m1 && m1->channelVersion == 1u && m1->value.count == 77 && m1->value.scale == 1.0f);
+    auto const m2 = migrated.latestAt(5, 2);
+    CHECK(m2 && m2->channelVersion == 2u && m2->value.count == 88 && m2->value.scale == 2.5f);
 
     StateChannel<BothReadsPayload> both{"test:both_reads", 1};
     CHECK(both.ensureRegistered());
@@ -555,7 +592,7 @@ void testStateChannelWriteIfChangedLatestSampleAndMigration() {
     CHECK(fake.deliver("test:lambda_plain", 1, 5, 1u, encodeMigratedV1(11))); // rejected: version mismatch
     CHECK(plainCh.decodeErrors() == 1u && !plainCh.hasRecords(5));
     CHECK(fake.deliver("test:lambda_ver", 1, 5, 1u, encodeMigratedV1(11)));
-    CHECK(verCh.latest(5) && verCh.latest(5)->value.count == 11 && verCh.latest(5)->version == 1u);
+    CHECK(verCh.latest(5) && verCh.latest(5)->value.count == 11 && verCh.latest(5)->channelVersion == 1u);
 }
 
 void testChunkBaselineSeekAndLateJoinCatchUp() {
@@ -572,9 +609,9 @@ void testChunkBaselineSeekAndLateJoinCatchUp() {
         {
             .onRecord = [&](Record<SamplePayload> const& rec) {
                 ++stateCallbacks;
-                if (rec.baseline) {
+                if (rec.isBaseline) {
                     ++baselineCallbacks;
-                    CHECK(rec.catchUp);
+                    CHECK(rec.isCatchUp);
                     CHECK(isCatchingUp());
                 }
             },
@@ -627,12 +664,12 @@ void testChunkBaselineSeekAndLateJoinCatchUp() {
     CHECK(stateCallbacks == 3);    // 2 baselines + 1 delta at tick 105
     CHECK(eventCallbacks == 1);    // tick 105 == targetTick -> delivered normally; tick 0/50 skipped!
 
-    auto const sAt100 = stateCh.latest(9001, 100);
-    CHECK(sAt100 && sAt100->baseline && sAt100->catchUp && sAt100->value.count == 50);
-    auto const sAt105 = stateCh.latest(9001, 105);
-    CHECK(sAt105 && !sAt105->baseline && !sAt105->catchUp && sAt105->value.count == 105);
-    auto const otherAt100 = stateCh.latest(7, 100);
-    CHECK(otherAt100 && otherAt100->baseline && otherAt100->value.count == 70);
+    auto const sAt100 = stateCh.latestAt(9001, 100);
+    CHECK(sAt100 && sAt100->isBaseline && sAt100->isCatchUp && sAt100->value.count == 50);
+    auto const sAt105 = stateCh.latestAt(9001, 105);
+    CHECK(sAt105 && !sAt105->isBaseline && !sAt105->isCatchUp && sAt105->value.count == 105);
+    auto const otherAt100 = stateCh.latestAt(7, 100);
+    CHECK(otherAt100 && otherAt100->isBaseline && otherAt100->value.count == 70);
 
     // Seek to chunk 1 without targetTick -> all chunk deltas delivered as CATCH_UP -> EventChannel stays silent!
     eventCallbacks = 0;
@@ -653,11 +690,11 @@ void testChunkBaselineSeekAndLateJoinCatchUp() {
         {
             .onRecord = [&](Record<SamplePayload> const& rec) {
                 ++lateReceived;
-                if (!rec.baseline || !rec.catchUp || !isCatchingUp()) {
+                if (!rec.isBaseline || !rec.isCatchUp || !isCatchingUp()) {
                     lateAllBaselineAndCatchUp = false;
                 }
                 // Verify querying the channel inside the synchronous late-join callback does not re-enter register.
-                auto const cur = lateCh.latest(rec.actor);
+                auto const cur = lateCh.latest(rec.actorRuntimeId);
                 CHECK(cur.has_value() && cur->tick == rec.tick);
             },
         }
@@ -665,8 +702,8 @@ void testChunkBaselineSeekAndLateJoinCatchUp() {
     CHECK(lateCh.ensureRegistered());
     CHECK(lateReceived == 2);
     CHECK(lateAllBaselineAndCatchUp);
-    CHECK(lateCh.latest(9001) && lateCh.latest(9001)->value.count == 200 && lateCh.latest(9001)->baseline);
-    CHECK(lateCh.latest(7) && lateCh.latest(7)->value.count == 210 && lateCh.latest(7)->baseline);
+    CHECK(lateCh.latest(9001) && lateCh.latest(9001)->value.count == 200 && lateCh.latest(9001)->isBaseline);
+    CHECK(lateCh.latest(7) && lateCh.latest(7)->value.count == 210 && lateCh.latest(7)->isBaseline);
     CHECK(!isCatchingUp());
 }
 
@@ -710,22 +747,22 @@ void testEventChannelCatchUpSuppressionAndHistory() {
     // Replay as catch-up: defaultCh silently drops; optInCh delivers and retains history.
     fake.replayAll(true);
     CHECK(defaultEvents.empty());
-    CHECK(!defaultCh.hasHistory());
-    CHECK(optInEvents.size() == 1 && optInEvents[0].catchUp && optInEvents[0].value.sound == "actor5");
+    CHECK(!defaultCh.hasAnyHistory());
+    CHECK(optInEvents.size() == 1 && optInEvents[0].isCatchUp && optInEvents[0].value.sound == "actor5");
     CHECK(optInCh.hasHistory(5) && optInCh.history(5).size() == 1);
 
     // Normal replay: both deliver; defaultCh still retains zero history.
     fake.replayAll(false);
     CHECK(defaultEvents.size() == 2);
-    CHECK(defaultEvents[0].actor == 0 && !defaultEvents[0].catchUp);
-    CHECK(defaultEvents[1].actor == 5 && !defaultEvents[1].catchUp);
-    CHECK(!defaultCh.hasHistory());
-    CHECK(optInEvents.size() == 2 && !optInEvents[1].catchUp);
+    CHECK(defaultEvents[0].actorRuntimeId == kGlobalActorId && !defaultEvents[0].isCatchUp);
+    CHECK(defaultEvents[1].actorRuntimeId == 5 && !defaultEvents[1].isCatchUp);
+    CHECK(!defaultCh.hasAnyHistory());
+    CHECK(optInEvents.size() == 2 && !optInEvents[1].isCatchUp);
     CHECK(optInCh.history(5).size() == 2);
 
     // Reset clears history on optInCh.
     fake.reset();
-    CHECK(optInCh.resetCount() == 1 && !optInCh.hasHistory());
+    CHECK(optInCh.resetCount() == 1 && !optInCh.hasAnyHistory());
 
     // EventChannel does NOT receive late-join catch-up when registered after replay writes.
     int lateEventCount = 0;
@@ -834,22 +871,304 @@ void testRegistrationErrorsThrottleShutdownAndExceptions() {
         };
         CHECK(ch.ensureRegistered());
         CHECK(fake.deliver("test:throws", 1, 1, 1u, encodeSample(SamplePayload{})));
-        CHECK(ch.decodeErrors() == 1u);
+        CHECK(ch.callbackErrors() == 1u && ch.decodeErrors() == 0u);
         fake.reset();
-        CHECK(ch.decodeErrors() == 2u);
+        CHECK(ch.callbackErrors() == 2u && ch.decodeErrors() == 0u);
 
         // Trailing bytes rejected.
         auto bytes = encodeSample(SamplePayload{});
         bytes.push_back(0x99u);
         CHECK(fake.deliver("test:throws", 2, 1, 1u, bytes));
-        CHECK(ch.decodeErrors() == 3u);
+        CHECK(ch.decodeErrors() == 1u && ch.callbackErrors() == 2u);
 
         // Undersized PlaybackRecord rejected.
         PlaybackRecord badRaw{};
         badRaw.structSize = 8;
         CHECK(fake.deliverRaw("test:throws", badRaw));
-        CHECK(ch.decodeErrors() == 4u);
+        CHECK(ch.decodeErrors() == 2u && ch.callbackErrors() == 2u);
     }
+}
+
+void testLazyRegistrationAndConcurrentStateQueries() {
+    TestClock::Guard clockGuard;
+    FakePlayback fake;
+    fake.setRecording(true, false);
+    fake.setReplay(true, false);
+    fake.setCatchingUp(true);
+    fake.setCurrentTick(42);
+    fake.setTickAlpha(0.5f);
+    fake.state().totalTicks = 100;
+    fake.state().seekGeneration = 7;
+
+    StateChannel<SamplePayload> pendingState{"test:lazy_state", 1};
+    EventChannel<SoundEvent> pendingEvent{"test:lazy_event", 1};
+
+    CHECK(!pendingState.isRegistered() && pendingState.status() == ChannelStatus::NotLoaded);
+    CHECK(!pendingEvent.isRegistered() && pendingEvent.status() == ChannelStatus::NotLoaded);
+    CHECK(fake.registeredChannelCount() == 0u);
+
+    // Pure read-only queries must NOT trigger lazy channel registration.
+    CHECK(available());
+    auto const snap = state();
+    CHECK(snap.has_value() && snap->currentTick == 42);
+    CHECK(isRecording());
+    CHECK(isReplaying());
+    CHECK(isCatchingUp());
+    CHECK(!pendingState.isRegistered() && pendingState.status() == ChannelStatus::NotLoaded);
+    CHECK(!pendingEvent.isRegistered() && pendingEvent.status() == ChannelStatus::NotLoaded);
+    CHECK(fake.registeredChannelCount() == 0u);
+
+    // Multi-threaded read-only queries are safe while FakePlayback is active and channels remain pending.
+    std::atomic<int> threadFailures{0};
+    std::vector<std::thread> workers;
+    workers.reserve(4);
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([&]() {
+            for (int i = 0; i < 1000; ++i) {
+                if (!available() || !isRecording() || !isReplaying() || !isCatchingUp()) {
+                    threadFailures.fetch_add(1, std::memory_order_relaxed);
+                    break;
+                }
+                auto const s = state();
+                if (!s || s->currentTick != 42 || s->totalTicks != 100 || s->seekGeneration != 7
+                    || std::fabs(s->interpolatedTick() - 42.5) > 1e-6) {
+                    threadFailures.fetch_add(1, std::memory_order_relaxed);
+                    break;
+                }
+            }
+        });
+    }
+    for (auto& w : workers) {
+        w.join();
+    }
+    CHECK(threadFailures.load() == 0);
+    CHECK(!pendingState.isRegistered() && !pendingEvent.isRegistered());
+    CHECK(fake.registeredChannelCount() == 0u);
+
+    // registerPendingChannels() registers both pending StateChannel and EventChannel on the client thread.
+    registerPendingChannels();
+    CHECK(pendingState.isRegistered() && pendingState.status() == ChannelStatus::Registered);
+    CHECK(pendingEvent.isRegistered() && pendingEvent.status() == ChannelStatus::Registered);
+    CHECK(fake.isChannelRegistered("test:lazy_state"));
+    CHECK(fake.isChannelRegistered("test:lazy_event"));
+    CHECK(fake.registeredChannelCount() == 2u);
+
+    // Calling registerPendingChannels() again is an idempotent no-op for already-registered channels.
+    registerPendingChannels();
+    CHECK(fake.registeredChannelCount() == 2u);
+}
+
+void testDecodeVsCallbackErrors() {
+    FakePlayback fake;
+
+    // 1. StateChannel: callbackErrors vs decodeErrors separation.
+    {
+        int goodRecords = 0;
+        int goodResets = 0;
+        StateChannel<SamplePayload> stateCh{
+            "test:sep_state",
+            2,
+            [](Writer& w, SamplePayload const& v) { Codec<SamplePayload>::write(w, v); },
+            [](Reader& r, SamplePayload& out) {
+                bool const ok = Codec<SamplePayload>::read(r, out);
+                if (ok && out.count == -999) {
+                    throw std::runtime_error("boom decode");
+                }
+                return ok;
+            },
+            {
+                .onRecord = [](Record<SamplePayload> const&) { throw std::runtime_error("boom onRecord"); },
+                .onReset = []() { throw std::runtime_error("boom onReset"); },
+            }
+        };
+        CHECK(stateCh.ensureRegistered());
+
+        // Throwing onRecord increments callbackErrors ONLY; valid record is still stored.
+        CHECK(fake.deliver("test:sep_state", 1, 10, 2u, encodeSample(SamplePayload{true, 1, 1.0f, "ok", {}})));
+        CHECK(stateCh.callbackErrors() == 1u && stateCh.decodeErrors() == 0u);
+        CHECK(stateCh.hasRecords(10) && stateCh.latest(10)->value.count == 1);
+
+        // Throwing onReset increments callbackErrors ONLY and clears stored records.
+        fake.reset();
+        CHECK(stateCh.callbackErrors() == 2u && stateCh.decodeErrors() == 0u);
+        CHECK(stateCh.resetCount() == 1u && !stateCh.hasAnyRecords());
+
+        // Replace callbacks via setOnRecord / setOnReset.
+        stateCh.setOnRecord([&](Record<SamplePayload> const&) { ++goodRecords; });
+        stateCh.setOnReset([&]() { ++goodResets; });
+
+        // Throwing decoder increments decodeErrors ONLY.
+        CHECK(fake.deliver("test:sep_state", 2, 10, 2u, encodeSample(SamplePayload{false, -999, 0.0f, "throw", {}})));
+        CHECK(stateCh.decodeErrors() == 1u && stateCh.callbackErrors() == 2u);
+
+        // Version mismatch (expected 2, got 1) increments decodeErrors ONLY.
+        CHECK(fake.deliver("test:sep_state", 3, 10, 1u, encodeSample(SamplePayload{false, 3, 0.0f, "v1", {}})));
+        CHECK(stateCh.decodeErrors() == 2u && stateCh.callbackErrors() == 2u);
+
+        // Trailing bytes increment decodeErrors ONLY.
+        auto trailing = encodeSample(SamplePayload{false, 4, 0.0f, "trail", {}});
+        trailing.push_back(0xAAu);
+        CHECK(fake.deliver("test:sep_state", 4, 10, 2u, trailing));
+        CHECK(stateCh.decodeErrors() == 3u && stateCh.callbackErrors() == 2u);
+
+        // Undersized PlaybackRecord & null data with size > 0 increment decodeErrors ONLY.
+        PlaybackRecord undersized{};
+        undersized.structSize = 4;
+        CHECK(fake.deliverRaw("test:sep_state", undersized));
+        CHECK(stateCh.decodeErrors() == 4u && stateCh.callbackErrors() == 2u);
+
+        PlaybackRecord nullData{};
+        nullData.structSize = static_cast<uint32_t>(sizeof(PlaybackRecord));
+        nullData.channelVersion = 2u;
+        nullData.size = 4;
+        nullData.data = nullptr;
+        CHECK(fake.deliverRaw("test:sep_state", nullData));
+        CHECK(stateCh.decodeErrors() == 5u && stateCh.callbackErrors() == 2u);
+
+        // Good delivery and reset work with replaced callbacks without incrementing errors.
+        CHECK(fake.deliver("test:sep_state", 5, 10, 2u, encodeSample(SamplePayload{true, 5, 2.0f, "good", {}})));
+        fake.reset();
+        CHECK(goodRecords == 1 && goodResets == 1);
+        CHECK(stateCh.decodeErrors() == 5u && stateCh.callbackErrors() == 2u);
+
+        // Throwing Codec<T>::read increments decodeErrors ONLY.
+        StateChannel<ThrowingCodecPayload> codecThrowCh{"test:codec_throw", 1};
+        CHECK(codecThrowCh.ensureRegistered());
+        Writer tw;
+        Codec<ThrowingCodecPayload>::write(tw, ThrowingCodecPayload{123});
+        CHECK(fake.deliver("test:codec_throw", 1, 10, 1u, tw.view()));
+        CHECK(codecThrowCh.decodeErrors() == 1u && codecThrowCh.callbackErrors() == 0u);
+        CHECK(!codecThrowCh.hasAnyRecords());
+    }
+
+    // 2. EventChannel: callbackErrors vs decodeErrors separation.
+    {
+        int goodEvents = 0;
+        int goodResets = 0;
+        EventChannel<SoundEvent> evCh{
+            "test:sep_event",
+            2,
+            [](Writer& w, SoundEvent const& v) { Codec<SoundEvent>::write(w, v); },
+            [](Reader& r, SoundEvent& out) {
+                bool const ok = Codec<SoundEvent>::read(r, out);
+                if (ok && out.sound == "throw_decode") {
+                    throw std::runtime_error("boom event decode");
+                }
+                return ok;
+            },
+            {
+                .onEvent = [](Record<SoundEvent> const&) { throw std::runtime_error("boom onEvent"); },
+                .onReset = []() { throw std::runtime_error("boom ev onReset"); },
+                .retainHistory = true,
+            }
+        };
+        CHECK(evCh.ensureRegistered());
+
+        // Throwing onEvent increments callbackErrors ONLY; event still retained in history.
+        CHECK(evCh.deliverCatchUp() == false && evCh.retainHistory() == true);
+        CHECK(fake.deliver("test:sep_event", 1, 20, 2u, encodeEvent(SoundEvent{"click", 1.0f})));
+        CHECK(evCh.callbackErrors() == 1u && evCh.decodeErrors() == 0u);
+        CHECK(evCh.hasHistory(20) && evCh.history(20).size() == 1u);
+
+        // Throwing onReset increments callbackErrors ONLY and clears history.
+        fake.reset();
+        CHECK(evCh.callbackErrors() == 2u && evCh.decodeErrors() == 0u);
+        CHECK(evCh.resetCount() == 1u && !evCh.hasAnyHistory());
+
+        evCh.setOnEvent([&](Record<SoundEvent> const&) { ++goodEvents; });
+        evCh.setOnReset([&]() { ++goodResets; });
+
+        // Throwing decoder, version mismatch, trailing bytes, and malformed PlaybackRecord increment decodeErrors ONLY.
+        CHECK(fake.deliver("test:sep_event", 2, 20, 2u, encodeEvent(SoundEvent{"throw_decode", 1.0f})));
+        CHECK(fake.deliver("test:sep_event", 3, 20, 1u, encodeEvent(SoundEvent{"old_ver", 1.0f})));
+        auto evTrailing = encodeEvent(SoundEvent{"trail", 1.0f});
+        evTrailing.push_back(0x01u);
+        CHECK(fake.deliver("test:sep_event", 4, 20, 2u, evTrailing));
+        PlaybackRecord evBad{};
+        evBad.structSize = 8;
+        CHECK(fake.deliverRaw("test:sep_event", evBad));
+        CHECK(evCh.decodeErrors() == 4u && evCh.callbackErrors() == 2u);
+
+        CHECK(fake.deliver("test:sep_event", 5, 20, 2u, encodeEvent(SoundEvent{"ok", 0.5f})));
+        fake.reset();
+        CHECK(goodEvents == 1 && goodResets == 1);
+        CHECK(evCh.decodeErrors() == 4u && evCh.callbackErrors() == 2u);
+    }
+}
+
+void testGlobalActorQueriesAndHistory() {
+    FakePlayback fake;
+
+    StateChannel<SamplePayload> stateCh{"test:global_state", 1};
+    EventChannel<SoundEvent> evCh{"test:global_event", 1, {.retainHistory = true}};
+    CHECK(stateCh.ensureRegistered());
+    CHECK(evCh.ensureRegistered());
+
+    // Initially empty.
+    CHECK(!stateCh.hasAnyRecords() && !stateCh.hasRecords(kGlobalActorId));
+    CHECK(!stateCh.latestGlobal().has_value() && !stateCh.latestGlobalAt(100).has_value());
+    CHECK(!stateCh.sampleGlobal(10.0).has_value());
+    CHECK(!evCh.hasAnyHistory() && !evCh.hasHistory(kGlobalActorId) && evCh.globalHistory().empty());
+
+    // Non-global actor only: hasAnyRecords()/hasAnyHistory() true, but global queries remain empty/false.
+    fake.setRecording(true);
+    fake.setCurrentTick(5);
+    CHECK(stateCh.write(7, SamplePayload{true, 7, 1.0f, "actor7", {}}));
+    CHECK(evCh.write(7, SoundEvent{"actor7_ev", 0.5f}));
+    fake.setRecording(false);
+    fake.setReplay(true);
+    fake.replayAll();
+
+    CHECK(stateCh.hasAnyRecords() && stateCh.hasRecords(7) && !stateCh.hasRecords(kGlobalActorId));
+    CHECK(!stateCh.latestGlobal().has_value());
+    CHECK(!stateCh.latestGlobalAt(5).has_value());
+    CHECK(!stateCh.sampleGlobal(5.0).has_value());
+
+    CHECK(evCh.hasAnyHistory() && evCh.hasHistory(7) && !evCh.hasHistory(kGlobalActorId));
+    CHECK(evCh.globalHistory().empty());
+
+    // Clear and record world-global + actor records.
+    fake.reset();
+    fake.clearWrites();
+    fake.setReplay(false);
+    fake.setRecording(true);
+    fake.setCurrentTick(10);
+    SamplePayload const g10{false, 10, 1.0f, "g10", {}};
+    SamplePayload const g11{true, 11, 2.0f, "g11", {}};
+    CHECK(stateCh.write(g10));
+    CHECK(evCh.write(SoundEvent{"g_ev_10", 0.8f}));
+    fake.setCurrentTick(11);
+    CHECK(stateCh.writeIfChanged(g11));
+    CHECK(!stateCh.writeIfChanged(g11));
+    CHECK(evCh.write(SoundEvent{"g_ev_11", 0.9f}));
+    fake.setRecording(false);
+    fake.setReplay(true);
+    fake.replayAll();
+
+    CHECK(stateCh.hasAnyRecords() && stateCh.hasRecords(kGlobalActorId));
+    auto const lg = stateCh.latestGlobal();
+    CHECK(lg.has_value() && lg->actorRuntimeId == kGlobalActorId && lg->tick == 11 && lg->value == g11);
+    auto const lga10 = stateCh.latestGlobalAt(10);
+    CHECK(lga10.has_value() && lga10->actorRuntimeId == kGlobalActorId && lga10->tick == 10 && lga10->value == g10);
+    CHECK(!stateCh.latestGlobalAt(9).has_value());
+
+    auto const sg = stateCh.sampleGlobal(11.25);
+    CHECK(sg.has_value());
+    CHECK(sg->current.tick == 11 && sg->current.value == g11);
+    CHECK(sg->previous != nullptr && sg->previous->tick == 10 && sg->previous->value == g10);
+    CHECK(std::fabs(sg->alpha - 0.25f) < 1e-6f);
+
+    auto const gRange = stateCh.range(kGlobalActorId, 10, 11);
+    CHECK(gRange.size() == 2u && gRange[0].tick == 10 && gRange[1].tick == 11);
+
+    CHECK(evCh.hasAnyHistory() && evCh.hasHistory(kGlobalActorId));
+    auto const gh = evCh.globalHistory();
+    CHECK(gh.size() == 2u);
+    CHECK(gh[0].actorRuntimeId == kGlobalActorId && gh[0].tick == 10 && gh[0].value.sound == "g_ev_10");
+    CHECK(gh[1].actorRuntimeId == kGlobalActorId && gh[1].tick == 11 && gh[1].value.sound == "g_ev_11");
+
+    evCh.clearHistory();
+    CHECK(!evCh.hasAnyHistory() && !evCh.hasHistory(kGlobalActorId) && evCh.globalHistory().empty());
 }
 
 std::string readFileNormalized(std::string const& path) {
@@ -911,6 +1230,9 @@ int main() {
     testChunkBaselineSeekAndLateJoinCatchUp();
     testEventChannelCatchUpSuppressionAndHistory();
     testRegistrationErrorsThrottleShutdownAndExceptions();
+    testLazyRegistrationAndConcurrentStateQueries();
+    testDecodeVsCallbackErrors();
+    testGlobalActorQueriesAndHistory();
     testDistSingleHeaderUpToDate();
 
     std::printf("playback-sdk tests: %d passed, %d failed\n", gPassed, gFailed);

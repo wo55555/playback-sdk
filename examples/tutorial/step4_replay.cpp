@@ -44,9 +44,9 @@ playback::sdk::StateChannel<Light> gLightChannel{
     {
         // step 4: replay the recorded player's click. Catch-up / baseline records stay silent.
         .onRecord = [](playback::sdk::Record<Light> const& rec) {
-            auto const prev = gLightChannel.latest(rec.actor, rec.tick - 1);
-            if (!rec.catchUp && !rec.baseline && prev && prev->value.on != rec.value.on) {
-                game::playSound("flashlight.click", rec.actor);
+            auto const prev = gLightChannel.latestAt(rec.actorRuntimeId, rec.tick - 1);
+            if (!rec.isCatchUp && !rec.isBaseline && prev && prev->value.on != rec.value.on) {
+                game::playSound("flashlight.click", rec.actorRuntimeId);
             }
         },
     }
@@ -71,7 +71,8 @@ void onFlashlightPacket(game::FlashlightPacket const& packet) {
 }
 
 void onClientTick() {
-    // step 3: one state() call per tick also registers gLightChannel before a replay starts.
+    // step 3: registerPendingChannels() registers gLightChannel on the client thread before a replay starts.
+    playback::sdk::registerPendingChannels();
     auto const pb = playback::sdk::state();
     if (pb && pb->isRecording()) {
         gLightChannel.write(game::localPlayer(), Light{gLocalOn});
@@ -83,8 +84,8 @@ void onRenderFrame(float frameAlpha) {
     for (game::ActorId const actor : game::players()) {
         bool on = actor == game::localPlayer() ? gLocalOn : gRemoteOn[actor];
         // step 4: in a replay, actors with records (the recorded player) use them; others keep live state.
-        if (pb && pb->isReplayActive()) {
-            if (auto const s = gLightChannel.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
+        if (pb && pb->isReplaying()) {
+            if (auto const s = gLightChannel.sample(actor, pb->interpolatedTick(frameAlpha))) {
                 on = s->current.value.on;
             }
         }

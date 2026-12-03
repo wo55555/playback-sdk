@@ -111,13 +111,13 @@ void runWithFakePlayback(example::FlashlightSync& sync) {
     expect(stateIs(at100, false, 0.5f), "tick 100: off (last record holds)");
     expect(!sync.stateFor(7, 3).has_value(), "other actors have no data");
 
-    std::printf("-- render frame at world tick 6, tickAlpha 0.5\n");
+    std::printf("-- render frame at tick 6, tickAlpha 0.5\n");
     fake.setCurrentTick(6);
     fake.setTickAlpha(0.5f);
     if (auto const s = playback::sdk::state()) {
-        double const renderTick = s->interpolatedWorldTick();
+        double const renderTick = s->interpolatedTick();
         auto const frame = example::flashlightChannel.sample(s->recordedPlayerRuntimeId, renderTick);
-        std::printf("  interpolatedWorldTick %.2f\n", renderTick);
+        std::printf("  interpolatedTick %.2f\n", renderTick);
         printState("frame", frame ? std::optional(frame->current.value) : std::nullopt);
         expect(frame && stateIs(frame->current.value, true, 0.5f), "frame at 6.5: on, dimmed");
         expect(frame && !frame->previous && frame->alpha == 0.5f, "no record at tick 6: hold, nothing to blend from");

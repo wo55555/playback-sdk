@@ -32,8 +32,8 @@ if (!playback::sdk::isCatchingUp()) {
 
 对于只存在于本地客户端、从未通过网络同步的数据，按语义选择通道类型：
 
-- **`playback::sdk::StateChannel<T>`**（`PLAYBACK_CHANNEL_STATE`）：持久的实体或全局状态（如手电筒开关与亮度、第一人称动画状态、HUD 模式）。Playback 会在每个回放分块（chunk）边界自动为每个 `(channel, actor)` 拍摄最新负载快照，并在通道晚加入（late-join）时自动补发活跃状态；支持 `writeIfChanged()` 去重、`latest()` 与帧间插值 `sample()`。
-- **`playback::sdk::EventChannel<T>`**（`PLAYBACK_CHANNEL_EVENT`）：边沿触发的一次性事件（如音效、粒子、闪光、冲击）。不会在分块边界拍摄快照，默认自动静默丢弃跳转追赶期间的事件（`deliverCatchUp = false`），且默认零历史内存开销（按需开启 `retainHistory = true`）。
+- **`playback::sdk::StateChannel<T>`**（`PLAYBACK_CHANNEL_STATE`）：持久的实体或全局状态（如手电筒开关与亮度、第一人称动画状态、HUD 模式）。Playback 会在每个回放分块（chunk）边界自动为每个 `(channel, actor)` 拍摄最新负载快照，并在通道晚加入（late-join）时自动补发活跃状态；支持 `writeIfChanged()` 去重、`latest()` / `latestAt()` / `range()` 查询与帧间插值 `sample()`（及对应的 `*Global` 全局接口）。
+- **`playback::sdk::EventChannel<T>`**（`PLAYBACK_CHANNEL_EVENT`）：边沿触发的一次性事件（如音效、粒子、闪光、冲击）。不会在分块边界拍摄快照，默认自动静默丢弃跳转追赶期间的事件（`deliverCatchUp = false`），且默认零历史内存开销（按需开启 `retainHistory = true` 后可通过 `history()` / `globalHistory()` 查询）。
 
 ## 快速上手
 
@@ -53,13 +53,17 @@ struct playback::sdk::Codec<Light> {
 
 playback::sdk::StateChannel<Light> gLight{"mymod:light", 1};
 
+// 请在每个客户端 tick 调用（不要只在录制时调用），以便录制停止时
+// writeIfChanged() 能自动清空去重缓存。
+// 请传入实时本地玩家的实体运行时 ID；回放时 Playback 会将其重映射为
+// State::recordedPlayerRuntimeId。
 void onClientTick(int64_t localPlayer, bool liveOn) {
     gLight.writeIfChanged(localPlayer, {liveOn});
 }
 
 bool renderOn(int64_t actor, bool liveOn, float frameAlpha) {
-    if (auto const pb = playback::sdk::state(); pb && pb->isReplayActive()) {
-        if (auto const s = gLight.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
+    if (auto const pb = playback::sdk::state(); pb && pb->isReplaying()) {
+        if (auto const s = gLight.sample(actor, pb->interpolatedTick(frameAlpha))) {
             return s->current.value.on;
         }
     }
@@ -112,10 +116,13 @@ target("my-mod")
 | --- | --- |
 | `available()` / `isRecording()` / `isReplaying()` / `isCatchingUp()` | `false` |
 | `state()` | `std::nullopt` |
-| `StateChannel::write()` / `writeIfChanged()` / `hasRecords()` / `isRegistered()` | `false` |
-| `StateChannel::latest()` / `sample()` | `std::nullopt` |
-| `StateChannel::range()` | 空 `std::vector` |
-| `EventChannel::write()` / `hasHistory()` / `isRegistered()` | `false` |
+| `registerPendingChannels()` | 空操作（客户端线程） |
+| `StateChannel::write()` / `writeIfChanged()` / `hasAnyRecords()` / `hasRecords(actor)` / `isRegistered()` | `false` |
+| `StateChannel::latest(actor)` / `latestGlobal()` / `latestAt(actor, tick)` / `latestGlobalAt(tick)` / `sample(actor, t)` / `sampleGlobal(t)` | `std::nullopt` |
+| `StateChannel::range(actor, from, to)` | 空 `std::vector` |
+| `StateChannel::clearRecords()` | 清空本地缓存（为空时无操作） |
+| `EventChannel::write()` / `hasAnyHistory()` / `hasHistory(actor)` / `isRegistered()` | `false` |
+| `EventChannel::history(actor)` / `globalHistory()` | 空 `std::vector` |
 | `StateChannel::status()` / `EventChannel::status()` | `ChannelStatus::NotLoaded` |
 
 ## 文档与示例

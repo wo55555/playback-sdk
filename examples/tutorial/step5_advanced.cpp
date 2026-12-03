@@ -53,9 +53,9 @@ playback::sdk::StateChannel<Light> gLightChannel{
     {
         // step 4: replay the recorded player's click. Catch-up / baseline records stay silent.
         .onRecord = [](playback::sdk::Record<Light> const& rec) {
-            auto const prev = gLightChannel.latest(rec.actor, rec.tick - 1);
-            if (!rec.catchUp && !rec.baseline && prev && prev->value.on != rec.value.on) {
-                game::playSound("flashlight.click", rec.actor);
+            auto const prev = gLightChannel.latestAt(rec.actorRuntimeId, rec.tick - 1);
+            if (!rec.isCatchUp && !rec.isBaseline && prev && prev->value.on != rec.value.on) {
+                game::playSound("flashlight.click", rec.actorRuntimeId);
             }
         },
     }
@@ -86,6 +86,8 @@ void onClientTick() {
     if (gLocalOn) {
         gLocalBrightness = (std::max)(0.2f, gLocalBrightness - 0.1f); // step 5: the beam fades while on
     }
+    // step 3: registerPendingChannels() registers gLightChannel on the client thread before a replay starts.
+    playback::sdk::registerPendingChannels();
     auto const pb = playback::sdk::state();
     if (pb && pb->isRecording()) {
         gLightChannel.write(game::localPlayer(), Light{gLocalOn, gLocalBrightness}); // step 5
@@ -97,11 +99,11 @@ void onRenderFrame(float frameAlpha) {
     for (game::ActorId const actor : game::players()) {
         bool on = actor == game::localPlayer() ? gLocalOn : gRemoteOn[actor];
         float brightness = actor == game::localPlayer() ? gLocalBrightness : 1.0f; // step 5
-        if (pb && pb->isReplayActive()) {
-            if (auto const s = gLightChannel.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
+        if (pb && pb->isReplaying()) {
+            if (auto const s = gLightChannel.sample(actor, pb->interpolatedTick(frameAlpha))) {
                 on = s->current.value.on;
                 brightness = s->current.value.brightness; // step 5
-                // step 5: blend from the previous tick's record; alpha is how far this frame is into the tick.
+                // step 5: blend from the previous tick's record within the current tick; alpha is in [0, 1).
                 if (s->previous && s->previous->value.on == on) {
                     brightness = std::lerp(s->previous->value.brightness, brightness, s->alpha);
                 }

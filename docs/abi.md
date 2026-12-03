@@ -27,7 +27,7 @@ Do not link against `playback.dll` or `libplayback.so` at build time. Playback i
 | Macro | Value | Description |
 | --- | --- | --- |
 | `PLAYBACK_API_VERSION` | `1u` | Canonical V1 ABI version passed to `playback_acquire_api`. |
-| `PLAYBACK_MOD_DATA_MAX_NAME_LENGTH` | `64u` | Maximum channel name length in bytes (excluding NUL terminator). |
+| `PLAYBACK_MOD_DATA_MAX_NAME_LENGTH` | `64u` | Maximum channel name length in UTF-8 bytes (excluding NUL terminator). |
 | `PLAYBACK_MOD_DATA_MAX_RECORD_SIZE` | `16384u` | Maximum payload size in bytes for a single record. |
 
 ## Single Exported Entry Point
@@ -36,7 +36,7 @@ Do not link against `playback.dll` or `libplayback.so` at build time. Playback i
 PLAYBACK_API PlaybackApiV1 const* playback_acquire_api(uint32_t requestedVersion);
 ```
 
-Returns a pointer to a static, immutable `PlaybackApiV1` function table when `requestedVersion == PLAYBACK_API_VERSION`, or `NULL` if the requested version is unsupported.
+Returns a pointer to a static, immutable `PlaybackApiV1` function table when `requestedVersion == PLAYBACK_API_VERSION`, or `NULL` if the requested version is unsupported. The returned table is owned by Playback and remains valid until Playback unloads.
 
 ### `PlaybackApiV1`
 
@@ -51,10 +51,25 @@ typedef struct PlaybackApiV1 {
 } PlaybackApiV1;
 ```
 
-- **`getState`:** Copies up to `outState->structSize` bytes of current Playback state and writes back the number of bytes copied into `outState->structSize`. Zero-initialize `*outState` and set `outState->structSize = sizeof(PlaybackState)` before calling (`0` is treated as full `sizeof(PlaybackState)`). **Thread-safe** (lock-free seqlock).
-- **`registerChannel`:** Registers a mod data channel on the client thread. Returns a non-zero handle, or `0` on invalid input (`desc == NULL`, undersized `structSize`, `reserved0 != 0`, invalid `kind`, empty or >64-byte `name`) or duplicate channel name. For `PLAYBACK_CHANNEL_STATE` channels registered during an active replay, Playback may immediately deliver active state entries with `PLAYBACK_RECORD_BASELINE | PLAYBACK_RECORD_CATCH_UP`.
-- **`unregisterChannel`:** Unregisters a previously registered channel handle on the client thread. Do not call from inside `onRecord` or `onReset`, or while the process is shutting down / Playback has already unloaded.
-- **`writeRecord`:** Appends a record to the current recorded tick on the client thread. Pass the live actor runtime ID (or `0` for world-global data). Returns `false` if not recording, recording is paused, `channelHandle` is invalid, `size > PLAYBACK_MOD_DATA_MAX_RECORD_SIZE`, or `size > 0 && data == NULL`.
+- **`getState`:** Copies a consistent snapshot of current Playback state into `outState`.
+  - **Thread-safe** (lock-free seqlock); safe to call from any thread.
+  - Zero-initialize `*outState` and set `outState->structSize = sizeof(PlaybackState)` before calling (`outState->structSize == 0` is also treated as full `sizeof(PlaybackState)`).
+  - Copies `min(callerSize, sizeof(PlaybackState), playbackSupportedSize)` bytes and writes the actual byte count copied back into `outState->structSize`.
+  - Returns `false` if `outState` is `NULL` or a non-zero `outState->structSize` is too small to hold the header.
+- **`registerChannel`:** Registers a mod data channel on the **client thread only**.
+  - Validates `desc != NULL`, `desc->structSize >= sizeof(PlaybackChannelDesc)`, `desc->reserved0 == 0`, valid `desc->kind`, strict UTF-8 validation on `desc->name` (`1..PLAYBACK_MOD_DATA_MAX_NAME_LENGTH` bytes, i.e., 1..64 bytes; invalid UTF-8 is rejected), and name uniqueness across active channels.
+  - Returns a non-zero channel handle on success, or `0` on invalid or duplicate input.
+  - **Late-join catch-up:** If a `PLAYBACK_CHANNEL_STATE` channel registers while a replay is active, Playback synchronously delivers active state entries to `desc->onRecord` with `PLAYBACK_RECORD_BASELINE | PLAYBACK_RECORD_CATCH_UP` while `PLAYBACK_STATE_CATCHING_UP` is set, before `registerChannel` returns the handle. For these late-join deliveries, `record->tick` is the tick at which that state was last written (not necessarily a chunk start tick).
+  - Playback copies `desc->name` internally; caller keeps `desc->userData` alive until `unregisterChannel()` returns. Callbacks must not unwind exceptions across the C ABI boundary.
+- **`unregisterChannel`:** Unregisters a previously registered channel handle on the **client thread only**.
+  - Passing `0` or an unknown handle is a no-op.
+  - After returning, Playback will no longer invoke the channel's callbacks.
+  - Must not be called from inside `onRecord` or `onReset`, during process shutdown, or after Playback has unloaded.
+- **`writeRecord`:** Appends a record to the current recorded tick on the **client thread only**.
+  - `actorRuntimeId`: live actor runtime ID (Playback remaps the local player to its replay runtime ID `recordedPlayerRuntimeId`), or `0` for world-global records.
+  - `data` / `size`: payload bytes (`size <= PLAYBACK_MOD_DATA_MAX_RECORD_SIZE`; `data` may be `NULL` only when `size == 0`). Playback copies the buffer before returning.
+  - Multiple writes to the same `(channel, actor)` within the same tick are all preserved in write order; chunk boundary baselines for `PLAYBACK_CHANNEL_STATE` channels keep only the latest payload.
+  - Returns `false` if not actively recording, recording is paused (`PLAYBACK_STATE_RECORDING_PAUSED`), `channelHandle` is invalid, or inputs are invalid (`size > 16384`, or `size > 0 && data == NULL`).
 
 ## Enums & Structs
 
@@ -62,51 +77,88 @@ typedef struct PlaybackApiV1 {
 
 | Flag | Value | Description |
 | --- | --- | --- |
-| `PLAYBACK_STATE_NONE` | `0u` | No flags set. |
-| `PLAYBACK_STATE_RECORDING` | `1u << 0` | Recording is active. |
-| `PLAYBACK_STATE_RECORDING_PAUSED` | `1u << 1` | Recording is paused. |
-| `PLAYBACK_STATE_REPLAY_ACTIVE` | `1u << 2` | A replay session is active. |
-| `PLAYBACK_STATE_REPLAY_PAUSED` | `1u << 3` | Replay playback is paused. |
-| `PLAYBACK_STATE_EXPORTING` | `1u << 4` | Video export is active. |
-| `PLAYBACK_STATE_PREVIEWING` | `1u << 5` | Timeline preview is active. |
-| `PLAYBACK_STATE_SHOW_MOD_HUD` | `1u << 6` | Mod HUD overlays should be shown. |
-| `PLAYBACK_STATE_HIDE_HUD_ACTIVE` | `1u << 7` | HUD hiding mode is active. |
-| `PLAYBACK_STATE_HAS_TICK_ALPHA` | `1u << 8` | `tickAlpha` holds a valid sub-tick fraction in `[0, 1)`. |
-| `PLAYBACK_STATE_CATCHING_UP` | `1u << 9` | Playback is fast-forwarding to a seek target; skip one-shot effects. |
+| `PLAYBACK_STATE_NONE` | `0u` | No state flags active. |
+| `PLAYBACK_STATE_RECORDING` | `1u << 0` | Active recording session. Remains set while recording is paused; check `PLAYBACK_STATE_RECORDING_PAUSED` as well. |
+| `PLAYBACK_STATE_RECORDING_PAUSED` | `1u << 1` | The active recording session is paused; `writeRecord()` rejects writes while set. |
+| `PLAYBACK_STATE_REPLAY_ACTIVE` | `1u << 2` | A replay session is loaded and active (editor playback or video export). |
+| `PLAYBACK_STATE_REPLAY_PAUSED` | `1u << 3` | Replay simulation playback is currently paused. |
+| `PLAYBACK_STATE_EXPORTING` | `1u << 4` | A replay video/frame export is currently in progress. |
+| `PLAYBACK_STATE_PREVIEWING` | `1u << 5` | Replay editor camera/timeline preview playback is active (distinct from normal free-edit replay). |
+| `PLAYBACK_STATE_SHOW_MOD_HUD` | `1u << 6` | Third-party mod HUD overlays should be rendered. Set outside replay/export; during replay, set only when mod HUD display is permitted (for example, first-person camera with mod HUD enabled). |
+| `PLAYBACK_STATE_HIDE_HUD_ACTIVE` | `1u << 7` | The replay editor "Hide HUD" toggle is enabled (independent of `PLAYBACK_STATE_SHOW_MOD_HUD` camera rules). |
+| `PLAYBACK_STATE_HAS_TICK_ALPHA` | `1u << 8` | `PlaybackState::tickAlpha` holds a valid sub-tick interpolation fraction in `[0, 1)` for the current frame. |
+| `PLAYBACK_STATE_CATCHING_UP` | `1u << 9` | Set during seek fast-forward AND during synchronous late-join state catch-up inside `registerChannel()`. Consumers should skip one-shot effects (sounds, particles, camera flashes). |
+
+#### `PLAYBACK_STATE_SHOW_MOD_HUD` vs `PLAYBACK_STATE_HIDE_HUD_ACTIVE`
+
+Most mods that render a HUD overlay only need to check `PLAYBACK_STATE_SHOW_MOD_HUD` (or `State::shouldShowModHud()` in C++).
+
+| Session / Camera Situation | `SHOW_MOD_HUD` | `HIDE_HUD_ACTIVE` | Guidance |
+| --- | --- | --- | --- |
+| Outside replay & export (Idle / Recording) | Set (`1`) | Unset (`0`) | Render mod HUD normally. |
+| Replay in first-person with mod HUD enabled & "Hide HUD" off | Set (`1`) | Unset (`0`) | Render mod HUD. |
+| Replay in freecam / third-person, or mod HUD disabled in replay settings | Unset (`0`) | Unset (`0`) or Set (`1`) | Hide mod HUD. |
+| Replay / export with editor "Hide HUD" toggle enabled | Unset (`0`) | Set (`1`) | Hide mod HUD; `HIDE_HUD_ACTIVE` reflects the toggle directly. |
 
 ### `PlaybackCameraMode`
 
 | Value | Enumerator | Description |
 | --- | --- | --- |
-| `0u` | `PLAYBACK_CAMERA_NONE` | Not in a replay camera mode. |
-| `1u` | `PLAYBACK_CAMERA_FREECAM` | Free camera mode. |
-| `2u` | `PLAYBACK_CAMERA_FIRST_PERSON` | Following an actor in first-person view. |
-| `3u` | `PLAYBACK_CAMERA_THIRD_PERSON` | Following an actor in third-person view. |
+| `0u` | `PLAYBACK_CAMERA_NONE` | Not in a replay camera mode (outside replay or uninitialized). |
+| `1u` | `PLAYBACK_CAMERA_FREECAM` | Free-flying replay editor camera. |
+| `2u` | `PLAYBACK_CAMERA_FIRST_PERSON` | First-person camera attached to `followedActorRuntimeId`. |
+| `3u` | `PLAYBACK_CAMERA_THIRD_PERSON` | Third-person camera attached to `followedActorRuntimeId`. |
 
 ### `PlaybackState` (72 bytes, zero padding)
 
 | Offset | Size | Field | Type | Description |
 | --- | --- | --- | --- | --- |
-| `0` | `4` | `structSize` | `uint32_t` | Caller struct size (`0` treated as full size); overwritten with bytes written. |
-| `4` | `4` | `apiVersion` | `uint32_t` | ABI version (`1u`). |
+| `0` | `4` | `structSize` | `uint32_t` | Caller buffer size on input (`0` treated as `sizeof(PlaybackState)`); overwritten with actual bytes copied on output. |
+| `4` | `4` | `apiVersion` | `uint32_t` | API version populated by Playback (`PLAYBACK_API_VERSION`, `1u`). |
 | `8` | `4` | `flags` | `uint32_t` | Bitmask of `PlaybackStateFlags`. |
-| `12` | `4` | `cameraMode` | `uint32_t` | `PlaybackCameraMode` value. |
-| `16` | `4` | `playheadTick` | `int32_t` | Editor playhead tick (`0` outside replay). |
-| `20` | `4` | `totalTicks` | `int32_t` | Total recorded ticks (`0` outside replay). |
-| `24` | `4` | `replaySpeed` | `float` | Effective replay speed multiplier. |
-| `28` | `4` | `tickAlpha` | `float` | Sub-tick interpolation fraction in `[0, 1)`; valid when `HAS_TICK_ALPHA` is set. |
-| `32` | `8` | `replayTimeSeconds` | `double` | Playhead time in seconds. |
-| `40` | `8` | `worldTick` | `int64_t` | World simulation tick paired with `tickAlpha`. |
-| `48` | `8` | `followedActorRuntimeId` | `int64_t` | Runtime ID of the currently followed actor (`0` if none). |
-| `56` | `8` | `recordedPlayerRuntimeId` | `int64_t` | Replay runtime ID of the recorded local player (`0` outside replay). |
-| `64` | `8` | `seekGeneration` | `uint64_t` | Monotonically incremented on seek, restart, or replay exit. |
+| `12` | `4` | `cameraMode` | `uint32_t` | Active `PlaybackCameraMode` (`PLAYBACK_CAMERA_NONE` outside replay). |
+| `16` | `4` | `playheadTick` | `int32_t` | 0-based editor timeline UI playhead tick (`0` outside replay). |
+| `20` | `4` | `totalTicks` | `int32_t` | Total ticks in the loaded replay (`0` outside replay). |
+| `24` | `4` | `replaySpeed` | `float` | Effective replay speed multiplier (`0.0f` outside replay). |
+| `28` | `4` | `tickAlpha` | `float` | Sub-tick fraction in `[0, 1)` paired with `currentTick`; valid when `PLAYBACK_STATE_HAS_TICK_ALPHA` is set. |
+| `32` | `8` | `replayTimeSeconds` | `double` | Playhead position in seconds (`0.0` outside replay). |
+| `40` | `8` | `currentTick` | `int64_t` | 0-based Playback timeline tick (NOT Minecraft `Level::getTime()`): recorded tick count while recording, replay simulation tick paired with `tickAlpha` during replay (matching `PlaybackRecord::tick`), and `0` when idle. |
+| `48` | `8` | `followedActorRuntimeId` | `int64_t` | Replay-level runtime ID of the actor followed by the replay camera (`0` outside replay or when none). |
+| `56` | `8` | `recordedPlayerRuntimeId` | `int64_t` | Replay-level runtime ID of the recorded local player (`0` outside replay or when none). |
+| `64` | `8` | `seekGeneration` | `uint64_t` | Monotonically incremented on seek, replay restart, or replay exit; unchanged during normal forward playback (use to detect discontinuities). |
+
+#### `playheadTick` vs `currentTick`
+
+- **`playheadTick`** (`int32_t`) is the **0-based editor timeline UI playhead** shown in the replay scrubber (`0` outside replay, including during recording).
+- **`currentTick`** (`int64_t`) is **Playback's 0-based simulation/recording timeline tick** (NOT Minecraft `Level::getTime()`), matching `PlaybackRecord::tick`:
+  - While **recording**: equals the recorded tick count (`0, 1, 2, ...`).
+  - During **replay**: equals the replay simulation tick paired with `tickAlpha` for sub-tick interpolation (`currentTick + tickAlpha`).
+  - When **idle**: `0`.
+
+#### Exact Field Values Across Session States
+
+| Field | Idle | Recording | Replay |
+| --- | --- | --- | --- |
+| `structSize` | `72` (when full buffer passed) | `72` | `72` |
+| `apiVersion` | `1u` | `1u` | `1u` |
+| `flags` | `PLAYBACK_STATE_SHOW_MOD_HUD` | `RECORDING` \| `SHOW_MOD_HUD` (\| `RECORDING_PAUSED`) | `REPLAY_ACTIVE` \| applicable replay/HUD/alpha/catch-up flags |
+| `cameraMode` | `PLAYBACK_CAMERA_NONE` (`0u`) | `PLAYBACK_CAMERA_NONE` (`0u`) | `FREECAM` / `FIRST_PERSON` / `THIRD_PERSON` |
+| `playheadTick` | `0` | `0` | 0-based editor timeline UI playhead |
+| `totalTicks` | `0` | `0` | Total ticks in loaded replay |
+| `replaySpeed` | `0.0f` | `0.0f` | Active replay speed multiplier |
+| `tickAlpha` | `0.0f` | `0.0f` | `[0, 1)` when `HAS_TICK_ALPHA` is set; `0.0f` otherwise |
+| `replayTimeSeconds` | `0.0` | `0.0` | Playhead position in seconds |
+| `currentTick` | `0` | Recorded tick count | Replay simulation tick paired with `tickAlpha` |
+| `followedActorRuntimeId` | `0` | `0` | Followed actor replay runtime ID (`0` if none) |
+| `recordedPlayerRuntimeId` | `0` | `0` | Recorded local player replay runtime ID (`0` if none) |
+| `seekGeneration` | Steady (incremented on prior replay exit) | Steady | Incremented on seek or replay restart; steady during forward play |
 
 ### `PlaybackChannelKind` & `PlaybackRecordFlags`
 
-- **`PLAYBACK_CHANNEL_STATE` (`0u`):** Latest payload per `(channel, actor)` is snapshotted at every replay chunk boundary and replayed on late join with `PLAYBACK_RECORD_BASELINE | PLAYBACK_RECORD_CATCH_UP`.
-- **`PLAYBACK_CHANNEL_EVENT` (`1u`):** Edge-triggered one-shot events; never snapshotted at chunk boundaries and never replayed on late join.
-- **`PLAYBACK_RECORD_NONE` (`0u`):** Normal live replay delivery.
-- **`PLAYBACK_RECORD_CATCH_UP` (`1u << 0`):** Replayed while fast-forwarding to a seek target; skip one-shot effects.
+- **`PLAYBACK_CHANNEL_STATE` (`0u`):** Continuous/retained state channel. Playback snapshots the latest payload per `(channel, actor)` at every replay chunk boundary and synchronously replays active state when a channel registers mid-replay (late join) with `PLAYBACK_RECORD_BASELINE | PLAYBACK_RECORD_CATCH_UP`.
+- **`PLAYBACK_CHANNEL_EVENT` (`1u`):** Edge-triggered one-shot events (sounds, particles, impulses); never snapshotted at chunk boundaries and not replayed on late join.
+- **`PLAYBACK_RECORD_NONE` (`0u`):** Normal forward replay delivery.
+- **`PLAYBACK_RECORD_CATCH_UP` (`1u << 0`):** Replayed while fast-forwarding to a seek target or during late-join state catch-up; skip one-shot effects.
 - **`PLAYBACK_RECORD_BASELINE` (`1u << 1`):** Delivered from a chunk boundary state baseline snapshot or late-join state catch-up.
 
 ### `PlaybackRecord` & `PlaybackChannelDesc`
@@ -115,33 +167,35 @@ typedef struct PlaybackApiV1 {
 typedef struct PlaybackRecord {
     uint32_t       structSize;
     uint32_t       flags;          /* Bitmask of PlaybackRecordFlags */
-    int64_t        tick;           /* Recorded world tick (or chunk start tick for baselines) */
-    int64_t        actorRuntimeId; /* Replay-level runtime id; 0 for world-global records */
+    int64_t        tick;           /* 0-based Playback timeline tick (same coordinate space as PlaybackState::currentTick):
+                                      recorded tick for normal records, chunk start tick for chunk baselines,
+                                      or last written tick for late-join state catch-up */
+    int64_t        actorRuntimeId; /* Replay-level actor runtime ID; 0 for world-global records */
     uint32_t       channelVersion; /* Producer schema version */
-    uint32_t       size;           /* Payload byte length */
-    uint8_t const* data;           /* Payload pointer (may be NULL when size == 0) */
+    uint32_t       size;           /* Payload byte length (0..PLAYBACK_MOD_DATA_MAX_RECORD_SIZE) */
+    uint8_t const* data;           /* Borrowed payload pointer (may be NULL when size == 0) */
 } PlaybackRecord;
 
 typedef void (*PlaybackRecordFn)(void* userData, PlaybackRecord const* record);
 typedef void (*PlaybackResetFn)(void* userData);
 
 typedef struct PlaybackChannelDesc {
-    uint32_t         structSize;
-    uint32_t         kind;      /* PlaybackChannelKind */
-    uint32_t         version;   /* Producer schema version */
-    uint32_t         reserved0; /* Must be 0 */
-    char const*      name;      /* UTF-8, 1..PLAYBACK_MOD_DATA_MAX_NAME_LENGTH bytes */
-    void*            userData;
-    PlaybackRecordFn onRecord;
-    PlaybackResetFn  onReset;
+    uint32_t         structSize; /* Must be sizeof(PlaybackChannelDesc) */
+    uint32_t         kind;       /* PlaybackChannelKind */
+    uint32_t         version;    /* Producer schema version */
+    uint32_t         reserved0;  /* Must be 0 */
+    char const*      name;       /* NUL-terminated valid UTF-8, 1..PLAYBACK_MOD_DATA_MAX_NAME_LENGTH bytes, unique */
+    void*            userData;   /* Opaque caller pointer passed to onRecord and onReset */
+    PlaybackRecordFn onRecord;   /* Optional (may be NULL for write-only channels) */
+    PlaybackResetFn  onReset;    /* Optional (may be NULL) */
 } PlaybackChannelDesc;
 ```
 
 ## Ownership, Lifetime & Threading
 
 - **`writeRecord`:** Playback copies `data[0..size)` before returning.
-- **`registerChannel`:** Playback copies `name` and the descriptor fields during the call. `userData` must remain valid until `unregisterChannel` returns.
-- **`onRecord`:** Both `record` and `record->data[0..record->size)` are borrowed for the duration of the callback only.
+- **`registerChannel`:** Playback copies `name` internally during the call. `userData` must remain valid until `unregisterChannel` returns.
+- **`onRecord`:** Both `record` and `record->data[0..record->size)` are borrowed and valid only for the duration of the callback; copy payload bytes if they must outlive the callback.
 - **Threading:** `getState` is thread-safe (lock-free seqlock). `registerChannel`, `unregisterChannel`, `writeRecord`, `onRecord`, and `onReset` all run on the Minecraft client thread only.
 - **No unwinding:** Never allow C++ exceptions or panics to unwind across `onRecord` or `onReset` into Playback.
 

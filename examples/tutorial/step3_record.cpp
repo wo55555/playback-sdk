@@ -58,8 +58,10 @@ void onFlashlightPacket(game::FlashlightPacket const& packet) {
 }
 
 void onClientTick() {
-    // step 3: one state() call per tick also registers gLightChannel before a replay starts.
-    // Without Playback it returns std::nullopt.
+    // step 3: state() is pure read-only, so call registerPendingChannels() on the client thread to
+    // register channels before a replay starts (even before write() is called).
+    playback::sdk::registerPendingChannels();
+    // Without Playback, state() returns std::nullopt.
     auto const pb = playback::sdk::state();
     // step 3: write every tick (or use writeIfChanged() when Light defines operator==).
     if (pb && pb->isRecording()) {

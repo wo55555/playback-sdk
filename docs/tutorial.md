@@ -68,7 +68,7 @@ Wrap the click sound inside `onFlashlightPacket` with `!playback::sdk::isCatchin
 
 Source: [examples/tutorial/step3_record.cpp](../examples/tutorial/step3_record.cpp).
 
-Define `Light`, specialize `Codec<Light>` using `Writer::boolean` / `Reader::boolean`, declare a static `playback::sdk::StateChannel<Light>`, and write each tick while recording:
+Define `Light`, specialize `Codec<Light>` using `Writer::boolean` / `Reader::boolean`, declare a static `playback::sdk::StateChannel<Light>`, and write each client tick while recording:
 
 ```cpp
 struct Light {
@@ -94,13 +94,13 @@ void onClientTick() {
 }
 ```
 
-> **Tip:** If `Light` defines `operator==`, you can replace `state()` + `write()` with a single `gLightChannel.writeIfChanged(game::localPlayer(), Light{gLocalOn})` call (shown in [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp)).
+> **Tip:** If `Light` defines `operator==`, you can replace `state()` + `write()` with a single `gLightChannel.writeIfChanged(game::localPlayer(), Light{gLocalOn})` call **every client tick** (not only while recording) so stopping or restarting a recording automatically clears the deduplication cache (shown in [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp)).
 
 ## Step 4: Replay Local State and Toggle Clicks
 
 Source: [examples/tutorial/step4_replay.cpp](../examples/tutorial/step4_replay.cpp).
 
-Attach an `.onRecord` callback on `gLightChannel` (ignoring `rec.catchUp` and `rec.baseline`), and sample the channel during replay in `onRenderFrame`:
+Attach an `.onRecord` callback on `gLightChannel` (ignoring `rec.isCatchUp` and `rec.isBaseline`), and sample the channel during replay in `onRenderFrame` using `pb->interpolatedTick(frameAlpha)`:
 
 ```cpp
 playback::sdk::StateChannel<Light> gLightChannel{
@@ -108,9 +108,9 @@ playback::sdk::StateChannel<Light> gLightChannel{
     1,
     {
         .onRecord = [](playback::sdk::Record<Light> const& rec) {
-            auto const prev = gLightChannel.latest(rec.actor, rec.tick - 1);
-            if (!rec.catchUp && !rec.baseline && prev && prev->value.on != rec.value.on) {
-                game::playSound("flashlight.click", rec.actor);
+            auto const prev = gLightChannel.latestAt(rec.actorRuntimeId, rec.tick - 1);
+            if (!rec.isCatchUp && !rec.isBaseline && prev && prev->value.on != rec.value.on) {
+                game::playSound("flashlight.click", rec.actorRuntimeId);
             }
         },
     }
@@ -120,8 +120,8 @@ void onRenderFrame(float frameAlpha) {
     auto const pb = playback::sdk::state();
     for (game::ActorId const actor : game::players()) {
         bool on = actor == game::localPlayer() ? gLocalOn : gRemoteOn[actor];
-        if (pb && pb->isReplayActive()) {
-            if (auto const s = gLightChannel.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
+        if (pb && pb->isReplaying()) {
+            if (auto const s = gLightChannel.sample(actor, pb->interpolatedTick(frameAlpha))) {
                 on = s->current.value.on;
             }
         }
@@ -134,7 +134,7 @@ void onRenderFrame(float frameAlpha) {
 
 Source: [examples/tutorial/step5_advanced.cpp](../examples/tutorial/step5_advanced.cpp).
 
-Bump the channel version to `2`, add `float brightness` using `Writer::f32` / `Reader::f32` with a 3-argument versioned `read(Reader&, Light&, uint32_t version)` so v1 replays still load with `brightness = 1.0f`, and blend smoothly between `s->previous` and `s->current`:
+Bump the channel version to `2`, add `float brightness` using `Writer::f32` / `Reader::f32` with a 3-argument versioned `read(Reader&, Light&, uint32_t version)` so v1 replays still load with `brightness = 1.0f`, and blend smoothly between `s->previous` and `s->current` across the current single tick (`s->alpha` is the fraction within `[floor(t), floor(t) + 1)`):
 
 ```cpp
 template <>
@@ -154,8 +154,8 @@ struct playback::sdk::Codec<Light> {
 In `onRenderFrame`:
 
 ```cpp
-if (pb && pb->isReplayActive()) {
-    if (auto const s = gLightChannel.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
+if (pb && pb->isReplaying()) {
+    if (auto const s = gLightChannel.sample(actor, pb->interpolatedTick(frameAlpha))) {
         on = s->current.value.on;
         brightness = s->current.value.brightness;
         if (s->previous && s->previous->value.on == on) {
@@ -167,4 +167,4 @@ if (pb && pb->isReplayActive()) {
 
 ## Next
 
-Read the [Integration Guide](integration.md) for `EventChannel<T>`, `writeIfChanged()`, chunk baselines, late-join catch-up, and unit testing with `FakePlayback`.
+Read the [Integration Guide](integration.md) for thread-safety rules, `EventChannel<T>`, `registerPendingChannels()` for callback-only channels, `writeIfChanged()`, HUD visibility (`shouldShowModHud()`), chunk baselines, late-join catch-up, and unit testing with `FakePlayback`.

@@ -65,7 +65,7 @@ inline playback::sdk::EventChannel<FlashlightClick> clickChannel{
             ++clicksPlayed;
             std::printf(
                 "  [sound] click (actor %lld, %s)\n",
-                static_cast<long long>(rec.actor),
+                static_cast<long long>(rec.actorRuntimeId),
                 rec.value.turnedOn ? "on" : "off"
             );
         },
@@ -75,10 +75,12 @@ inline playback::sdk::EventChannel<FlashlightClick> clickChannel{
 // Records the local player's flashlight state (on change) and toggle clicks, and restores state during replay.
 class FlashlightSync {
 public:
-    // Call every client tick, not only while recording.
+    // Call every client tick (not only while recording) so channels register lazily and
+    // writeIfChanged() resets its deduplication cache when recording stops.
     void tick(int64_t playerActorId, FlashlightState const& live) {
-        // writeIfChanged() automatically registers channels, deduplicates unchanged ticks,
-        // and resets its cache when recording stops.
+        // Register pending channels (including clickChannel for replay callbacks even before any click write);
+        // writeIfChanged() also registers flashlightChannel, deduplicates unchanged ticks, and resets when recording stops.
+        playback::sdk::registerPendingChannels();
         bool const prevOn = lastLiveOn_.value_or(live.on);
         if (flashlightChannel.writeIfChanged(playerActorId, live)) {
             if (lastLiveOn_.has_value() && prevOn != live.on) {
@@ -90,7 +92,7 @@ public:
 
     // State to render for an actor at a replay tick; nullopt means "no recorded data, use live state".
     std::optional<FlashlightState> stateFor(int64_t actorId, int64_t tick) const {
-        auto const rec = flashlightChannel.latest(actorId, tick);
+        auto const rec = flashlightChannel.latestAt(actorId, tick);
         if (!rec) {
             return std::nullopt;
         }

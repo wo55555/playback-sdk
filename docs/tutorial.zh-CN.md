@@ -68,7 +68,7 @@ xmake run tutorial-step0   # 一直到 tutorial-step5
 
 源码：[examples/tutorial/step3_record.cpp](../examples/tutorial/step3_record.cpp)。
 
-定义 `Light`，使用 `Writer::boolean` / `Reader::boolean` 特化 `Codec<Light>`，声明静态 `playback::sdk::StateChannel<Light>` 并在录制期间写入：
+定义 `Light`，使用 `Writer::boolean` / `Reader::boolean` 特化 `Codec<Light>`，声明静态 `playback::sdk::StateChannel<Light>` 并在录制期间每个客户端 tick 写入：
 
 ```cpp
 struct Light {
@@ -94,13 +94,13 @@ void onClientTick() {
 }
 ```
 
-> **提示**：如果 `Light` 定义了 `operator==`，可以直接调用 `gLightChannel.writeIfChanged(game::localPlayer(), Light{gLocalOn})` 自动按需去重并在录制停止时重置缓存（详见 [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp)）。
+> **提示**：如果 `Light` 定义了 `operator==`，可以直接改为在**每个客户端 tick**（不要仅在录制期间）调用 `gLightChannel.writeIfChanged(game::localPlayer(), Light{gLocalOn})`，这样不仅能自动按需去重，还能在录制停止或重新开始时自动清空去重缓存（详见 [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp)）。
 
 ## Step 4：在回放中读取本地状态并还原开关音效
 
 源码：[examples/tutorial/step4_replay.cpp](../examples/tutorial/step4_replay.cpp)。
 
-在 `gLightChannel` 定义处添加 `.onRecord` 回调（跳过 `rec.catchUp` 和 `rec.baseline`），并在 `onRenderFrame` 中使用 `pb->interpolatedWorldTick(frameAlpha)` 采样：
+在 `gLightChannel` 定义处添加 `.onRecord` 回调（跳过 `rec.isCatchUp` 和 `rec.isBaseline`），并在 `onRenderFrame` 中使用 `pb->interpolatedTick(frameAlpha)` 采样：
 
 ```cpp
 playback::sdk::StateChannel<Light> gLightChannel{
@@ -108,9 +108,9 @@ playback::sdk::StateChannel<Light> gLightChannel{
     1,
     {
         .onRecord = [](playback::sdk::Record<Light> const& rec) {
-            auto const prev = gLightChannel.latest(rec.actor, rec.tick - 1);
-            if (!rec.catchUp && !rec.baseline && prev && prev->value.on != rec.value.on) {
-                game::playSound("flashlight.click", rec.actor);
+            auto const prev = gLightChannel.latestAt(rec.actorRuntimeId, rec.tick - 1);
+            if (!rec.isCatchUp && !rec.isBaseline && prev && prev->value.on != rec.value.on) {
+                game::playSound("flashlight.click", rec.actorRuntimeId);
             }
         },
     }
@@ -120,8 +120,8 @@ void onRenderFrame(float frameAlpha) {
     auto const pb = playback::sdk::state();
     for (game::ActorId const actor : game::players()) {
         bool on = actor == game::localPlayer() ? gLocalOn : gRemoteOn[actor];
-        if (pb && pb->isReplayActive()) {
-            if (auto const s = gLightChannel.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
+        if (pb && pb->isReplaying()) {
+            if (auto const s = gLightChannel.sample(actor, pb->interpolatedTick(frameAlpha))) {
                 on = s->current.value.on;
             }
         }
@@ -134,7 +134,7 @@ void onRenderFrame(float frameAlpha) {
 
 源码：[examples/tutorial/step5_advanced.cpp](../examples/tutorial/step5_advanced.cpp)。
 
-将通道版本升至 `2`，使用 `Writer::f32` / `Reader::f32` 新增 `brightness` 字段，并通过三参版本化 `read(Reader&, Light&, uint32_t version)` 兼容 v1 旧录像，在渲染时对 `s->previous` 与 `s->current` 做平滑插值：
+将通道版本升至 `2`，使用 `Writer::f32` / `Reader::f32` 新增 `brightness` 字段，并通过三参版本化 `read(Reader&, Light&, uint32_t version)` 兼容 v1 旧录像；在渲染时对当前单个 tick 区间 `[floor(t), floor(t) + 1)` 内的 `s->previous` 与 `s->current` 做平滑插值（`s->alpha` 表示当前帧在该单个 tick 内的进度）：
 
 ```cpp
 template <>
@@ -154,8 +154,8 @@ struct playback::sdk::Codec<Light> {
 在 `onRenderFrame` 中：
 
 ```cpp
-if (pb && pb->isReplayActive()) {
-    if (auto const s = gLightChannel.sample(actor, pb->interpolatedWorldTick(frameAlpha))) {
+if (pb && pb->isReplaying()) {
+    if (auto const s = gLightChannel.sample(actor, pb->interpolatedTick(frameAlpha))) {
         on = s->current.value.on;
         brightness = s->current.value.brightness;
         if (s->previous && s->previous->value.on == on) {
@@ -167,4 +167,4 @@ if (pb && pb->isReplayActive()) {
 
 ## 下一步
 
-继续阅读 [集成指南](integration.zh-CN.md)，了解 `EventChannel<T>`、`writeIfChanged()`、分块基线快照、晚加入补发以及使用 `FakePlayback` 编写单元测试。
+继续阅读 [集成指南](integration.zh-CN.md)，了解线程安全规则、`EventChannel<T>`、纯回调通道所需的 `registerPendingChannels()`、`writeIfChanged()`、HUD 可见性（`shouldShowModHud()`）、分块基线快照、晚加入补发以及使用 `FakePlayback` 编写单元测试。

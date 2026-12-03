@@ -66,7 +66,7 @@ std::optional<game::RenderedLight> renderedLight(game::ActorId actor) {
     return std::nullopt;
 }
 
-// Replay time t: State::interpolatedWorldTick() returns t for worldTick = floor(t) and tickAlpha = t - floor(t).
+// Replay time t: State::interpolatedTick() returns t for currentTick = floor(t) and tickAlpha = t - floor(t).
 std::optional<game::RenderedLight> renderedLightAt(FakePlayback& fake, game::ActorId actor, double t) {
     fake.setCurrentTick(static_cast<int64_t>(std::floor(t)));
     fake.setTickAlpha(static_cast<float>(t - std::floor(t)));
@@ -125,7 +125,7 @@ void testRecordAndReplay() {
     }
 #endif
 
-    // Replay from the start. advanceTick() advances worldTick from -1 -> 0..9 and delivers each tick's records.
+    // Replay from the start. advanceTick() advances currentTick from -1 -> 0..9 and delivers each tick's records.
     resetWorld({kReplayPlayer, kRemote});
     fake.setReplay(true);
     fake.setCurrentTick(-1);
