@@ -1,0 +1,90 @@
+name: Bug Report
+description: Report a bug in playback-sdk headers, single-header distribution, testing harness, or build
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in **playback-sdk**.
+        Please fill in the details below—minimal `FakePlayback` reproductions help us fix bugs quickly.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / Layer
+      description: Which layer or component is affected?
+      options:
+        - "L0 C ABI (abi.h)"
+        - "L1 Core Channels (playback.hpp)"
+        - "L2 High-Level SDK (schema / runtime / sync)"
+        - "Single-Header Distribution (dist/playback_sdk.hpp)"
+        - "Testing Harness (testing.hpp)"
+        - "Build / xmake Package"
+        - "Documentation / Examples"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform & Compiler
+      options:
+        - "Windows x64 - MSVC"
+        - "Windows x64 - clang-cl"
+        - "Android - NDK Clang"
+        - "Linux - GCC / Clang"
+        - "Other"
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: SDK commit/tag, Playback mod version, and Minecraft Bedrock version (if applicable).
+      placeholder: "e.g., playback-sdk main@abc1234, Playback 1.x.x, MC Bedrock 1.26.x"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including compiler errors, wrong replay/seek behavior, or runtime crashes.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: A minimal C++20 snippet (ideally using `playback::sdk::testing::FakePlayback`) or xmake command that reproduces the issue.
+      render: cpp
+      placeholder: |
+        #include "playback/sdk/testing.hpp"
+
+        int main() {
+            playback::sdk::testing::FakePlayback pb;
+            // ...
+        }
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission checklist
+      options:
+        - label: I checked the documentation and troubleshooting guides (docs/integration.md & docs/guides/)
+          required: true
+        - label: I verified dist/playback_sdk.hpp is up to date (if vendoring the single header)
+          required: false
+        - label: I searched existing issues to make sure this is not a duplicate
+          required: true

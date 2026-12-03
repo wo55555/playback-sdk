@@ -12,6 +12,8 @@ xmake run tutorial-step0   # through tutorial-step5
 
 All steps run a 10-tick timeline where the light turns on at tick 3 and off at tick 7, for both the local player (`kLocal`, replayed as `kReplayPlayer`) and another player driven by `FlashlightPacket` (`kRemote`).
 
+> **Looking for the faster L2 High-Level SDK path?** Steps 0–5 below teach the L1 foundation (`Codec<T>`, `StateChannel<T>`, `sample()`, `std::lerp`) under the hood. Once you understand the model—or if you want to skip manual serialization and interpolation boilerplate—see [Guide 3: Declarative State Sync & One-Shot Effects](guides/03-sync-state-and-effects.md) and [examples/high_level/main.cpp](../examples/high_level/main.cpp) (`xmake run high-level-example`), where `Schema<T>`, `LocalVar<T>`, and `Effect<T>` automate `Codec`, `sample()`, `lerp()`, and replay edge callbacks.
+
 ## Step 0: The Original Mod
 
 Source: [examples/tutorial/step0_original.cpp](../examples/tutorial/step0_original.cpp).
@@ -167,4 +169,5 @@ if (pb && pb->isReplaying()) {
 
 ## Next
 
-Read the [Integration Guide](integration.md) for thread-safety rules, `EventChannel<T>`, `registerPendingChannels()` for callback-only channels, `writeIfChanged()`, HUD visibility (`shouldShowModHud()`), chunk baselines, late-join catch-up, and unit testing with `FakePlayback`.
+- Explore the [Learning Hub & Topic Guides](guides/README.md) (Guides 01–04) and [examples/high_level/main.cpp](../examples/high_level/main.cpp) to adopt the declarative L2 API (`Schema<T>`, `LocalVar<T>`, `ActorVar<T>`, `GlobalVar<T>`, `Effect<T>`, `TimelineClock`, `observeSession()`, `RenderMirror<T>`).
+- Read the [Integration Guide](integration.md) for the complete L1 & L2 reference, thread-safety rules, `EventChannel<T>`, `registerPendingChannels()` for callback-only channels, `writeIfChanged()`, HUD visibility (`shouldShowModHud()`), chunk baselines, late-join catch-up, and unit testing with `FakePlayback`.

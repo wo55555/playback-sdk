@@ -1,0 +1,49 @@
+name: Integration Help
+description: Ask how to integrate your LeviLamina client mod with Playback using playback-sdk
+title: "[Integration]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Need help integrating your mod with Playback? Tell us what your mod does and where recording, replay, seeking, or export behaves unexpectedly.
+        Have you checked the [Learning Hub](https://github.com/wo55555/playback-sdk/blob/main/docs/guides/README.md) first?
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Integration Category
+      options:
+        - "HUD / Overlay Visibility"
+        - "Camera / Input / Hotkey Gating"
+        - "Animation / Physics Timing"
+        - "Local Player / Per-Actor / Global State Sync"
+        - "One-Shot Effects & Catch-Up Suppression"
+        - "Cross-Thread Rendering"
+        - "C / Non-C++ FFI"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: mod_summary
+    attributes:
+      label: What does your mod do?
+      description: Briefly describe the mod feature and whether its data comes from packets, vanilla entity data, or client-only state.
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What goes wrong during recording, replay, seeking, or export?
+      description: Explain what you observe during live play vs. replay, seek/scrubbing, late join, or video export.
+    validations:
+      required: true
+
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Relevant code snippet
+      description: Share the relevant channel definitions, tick/render hooks, or C ABI calls (please avoid pasting unrelated mod code).
+      render: cpp

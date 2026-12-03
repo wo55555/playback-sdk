@@ -1,0 +1,57 @@
+name: Feature Request
+description: Propose a new SDK helper, channel capability, testing utility, or documentation improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: target_layer
+    attributes:
+      label: Target Layer
+      description: Which layer would this change belong to?
+      options:
+        - "L2 High-Level C++20 API (no ABI change)"
+        - "L1 Core Primitives / Serialization"
+        - "L0 C ABI Extension (requires Playback runtime change)"
+        - "Testing Harness (FakePlayback)"
+        - "Documentation / Guides / Examples"
+    validations:
+      required: true
+
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Mod Integration Scenario
+      description: What mod feature are you integrating with Playback (e.g., custom HUD, camera, per-actor state, animation)?
+    validations:
+      required: true
+
+  - type: textarea
+    id: pain_point
+    attributes:
+      label: Current Pain Point / Limitation
+      description: What is difficult, repetitive, or impossible with the current SDK?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API or Behavior
+      description: Sketch the API, usage pattern, or behavior you have in mind.
+      render: cpp
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds or alternative designs you tried or considered.
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Compatibility & Constraints
+      options:
+        - label: I understand playback-sdk remains header-only with zero Minecraft Bedrock or LeviLamina headers
+          required: true
+        - label: I understand the V1 C ABI (abi.h) is frozen and append-only for binary compatibility
+          required: true

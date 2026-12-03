@@ -18,22 +18,37 @@ Playback 会自动录制客户端收到的所有网络包（包括 LeviLamina �
 
 ### 2. 只需一行代码
 
-如果自定义包处理器里包含一次性效果（播放音效、生成粒子、打开界面、弹出聊天或提示），用 `isCatchingUp()` 把一次性效果包起来即可：
+如果自定义包处理器里包含一次性效果（播放音效、生成粒子、打开界面、弹出聊天或提示），用 `shouldPlayEffects()`（或 `!isCatchingUp()`）把一次性效果包起来即可：
 
 ```cpp
-if (!playback::sdk::isCatchingUp()) {
+if (playback::sdk::shouldPlayEffects()) {
     playSound(packet.soundId, packet.actor);
 }
 ```
 
 状态更新本身仍然要无条件执行。如果不加这层判断，回放跳转时会把目标时间之前的自定义包快速重放一遍，导致所有音效或弹窗瞬间堆在一起触发。
 
-### 3. 语义通道（`StateChannel<T>` 与 `EventChannel<T>`）
+对于 HUD、输入、相机和当前观察实体等常见开关，`runtime.hpp` 还提供了一行式无锁策略查询（未安装 Playback 时均安全返回默认值）：
 
-对于只存在于本地客户端、从未通过网络同步的数据，按语义选择通道类型：
+- `shouldPlayEffects()`：控制一次性音效、粒子、弹窗等是否播放（`!isCatchingUp()`）。
+- `shouldRenderModHud()`：控制第三方 mod HUD 覆盖层是否渲染（同时尊重相机模式与编辑器“隐藏 HUD”开关）。
+- `allowsPlayerInput()`：控制是否允许实时玩家输入（`!isReplaying() && !isExporting()`）。
+- `allowsCameraControl()`：控制 mod 是否可直接接管相机（`!isReplaying() && !isExporting() && !isCameraPreviewing()`）。
+- `viewActorId(liveLocalActorId)`：返回相机当前正在观察的实体 ID（非回放返回 `liveLocalActorId`，第一/三人称回放返回 `followedActorRuntimeId`，自由相机返回 `0`）。
 
-- **`playback::sdk::StateChannel<T>`**（`PLAYBACK_CHANNEL_STATE`）：持久的实体或全局状态（如手电筒开关与亮度、第一人称动画状态、HUD 模式）。Playback 会在每个回放分块（chunk）边界自动为每个 `(channel, actor)` 拍摄最新负载快照，并在通道晚加入（late-join）时自动补发活跃状态；支持 `writeIfChanged()` 去重、`latest()` / `latestAt()` / `range()` 查询与帧间插值 `sample()`（及对应的 `*Global` 全局接口）。
-- **`playback::sdk::EventChannel<T>`**（`PLAYBACK_CHANNEL_EVENT`）：边沿触发的一次性事件（如音效、粒子、闪光、冲击）。不会在分块边界拍摄快照，默认自动静默丢弃跳转追赶期间的事件（`deliverCatchUp = false`），且默认零历史内存开销（按需开启 `retainHistory = true` 后可通过 `history()` / `globalHistory()` 查询）。
+### 3. 声明式同步与语义通道
+
+对于只存在于本地客户端、从未通过网络同步的数据，推荐直接使用 **L2 声明式接口**，或在需要精细控制时直接使用其底层的 **L1 语义通道**：
+
+- **L2 声明式接口（`schema.hpp`、`runtime.hpp`、`sync.hpp`）**：直接构建在 `StateChannel<T>` 与 `EventChannel<T>` 之上：
+  - `Schema<T>` + `field(&T::member)`：自动生成 `Codec<T>`，声明式支持版本演进（`.since(v, fallback)`）、变长整数（`.varint()`）以及逐字段帧间插值 `Lerp<T>` / `blend()`（`.lerp()`、`.lerpAngleDeg()`、`.lerpAngleRad()`）。
+  - `LocalVar<T>`、`ActorVar<T>`、`GlobalVar<T>`：基于 `StateChannel<T>` 的高级状态同步变量，提供 `sync()`、`sample()`、`resolve()`、自动子 tick `blend()` 以及 `onReplayChange` 边沿回调。
+  - `Effect<T>` / `Effect<void>`：基于 `EventChannel<T>` 的声明式一次性效果，提供 `trigger()`、`recordOnly()` 与自动追赶静默。
+  - `TimelineClock`、`observeSession()` / `tick()`：统一的实时/回放时间步长与会话生命周期切换回调。
+  - `RenderMirror<T>`：从客户端线程向渲染或后台线程发布快照的线程安全桥梁（当 `T` 可平凡复制且可默认构造时使用无锁 seqlock）。
+- **L1 语义通道（`playback.hpp`）**：
+  - **`playback::sdk::StateChannel<T>`**（`PLAYBACK_CHANNEL_STATE`）：持久的实体或全局状态（如手电筒开关与亮度、第一人称动画状态、HUD 模式）。Playback 会在每个回放分块（chunk）边界自动为每个 `(channel, actor)` 拍摄最新负载快照，并在通道晚加入（late-join）时自动补发活跃状态；支持 `writeIfChanged()` 去重、`latest()` / `latestAt()` / `range()` 查询与帧间插值 `sample()`（及对应的 `*Global` 全局接口）。
+  - **`playback::sdk::EventChannel<T>`**（`PLAYBACK_CHANNEL_EVENT`）：边沿触发的一次性事件（如音效、粒子、闪光、冲击）。不会在分块边界拍摄快照，默认自动静默丢弃跳转追赶期间的事件（`deliverCatchUp = false`），且默认零历史内存开销（按需开启 `retainHistory = true` 后可通过 `history()` / `globalHistory()` 查询）。
 
 ## 快速上手
 
@@ -42,32 +57,29 @@ if (!playback::sdk::isCatchingUp()) {
 
 struct Light {
     bool on = false;
+    float brightness = 1.0f;
     bool operator==(Light const&) const = default;
 };
 
 template <>
-struct playback::sdk::Codec<Light> {
-    static void write(Writer& w, Light const& v) { w.boolean(v.on); }
-    static bool read(Reader& r, Light& v) { v.on = r.boolean(); return r.ok(); }
+struct playback::sdk::Schema<Light> {
+    static constexpr auto fields = std::tuple{
+        field(&Light::on),
+        field(&Light::brightness).lerp(),
+    };
 };
 
-playback::sdk::StateChannel<Light> gLight{"mymod:light", 1};
+playback::sdk::LocalVar<Light> gLight{"mymod:light"};
 
-// 请在每个客户端 tick 调用（不要只在录制时调用），以便录制停止时
-// writeIfChanged() 能自动清空去重缓存。
-// 请传入实时本地玩家的实体运行时 ID；回放时 Playback 会将其重映射为
-// State::recordedPlayerRuntimeId。
-void onClientTick(int64_t localPlayer, bool liveOn) {
-    gLight.writeIfChanged(localPlayer, {liveOn});
+// 请在每个客户端 tick 调用（不要只在录制时调用），以便及时注册通道，
+// 并在录制停止时自动清空写入去重缓存。
+void onClientTick(int64_t localPlayer, Light const& live) {
+    playback::sdk::tick();
+    gLight.sync(localPlayer, live);
 }
 
-bool renderOn(int64_t actor, bool liveOn, float frameAlpha) {
-    if (auto const pb = playback::sdk::state(); pb && pb->isReplaying()) {
-        if (auto const s = gLight.sample(actor, pb->interpolatedTick(frameAlpha))) {
-            return s->current.value.on;
-        }
-    }
-    return liveOn;
+Light renderLight(int64_t actor, Light const& live, float frameAlpha) {
+    return gLight.resolve(actor, live, frameAlpha);
 }
 ```
 
@@ -75,11 +87,15 @@ bool renderOn(int64_t actor, bool liveOn, float frameAlpha) {
 
 ### 单头文件引入（推荐）
 
-直接从 `https://github.com/wo55555/playback-sdk` 复制 `dist/playback_sdk.hpp` 到你的 mod 源码目录。该文件由 `scripts/generate_single_header.py` 从 `include/playback/sdk/abi.h` 与 `include/playback/sdk/playback.hpp` 自动生成，C++ mod 只需这一个文件。
+直接从 `https://github.com/wo55555/playback-sdk` 复制 `dist/playback_sdk.hpp` 到你的 mod 源码目录。该文件由 `scripts/generate_single_header.py` 从 `include/playback/sdk/abi.h`、`playback.hpp`、`schema.hpp`、`runtime.hpp`、`sync.hpp` 与 `sdk.hpp` 自动生成，C++ mod 只需这一个文件。
 
-- `dist/playback_sdk.hpp`：生成的自包含单头文件 C++20 SDK（`playback::sdk` + 内联 V1 C ABI）。
+- `dist/playback_sdk.hpp`：生成的自包含单头文件 C++20 SDK（包含 `playback::sdk` L1 + L2 与内联 V1 C ABI）。
+- `include/playback/sdk/sdk.hpp`：模块化 C++20 聚合头文件（包含 `playback.hpp`、`schema.hpp`、`runtime.hpp` 与 `sync.hpp`）。
+- `include/playback/sdk/playback.hpp`：L1 核心 C++20 SDK（`State`、`Writer`、`Reader`、`Codec`、`StateChannel`、`EventChannel`；内含 `abi.h`）。
+- `include/playback/sdk/schema.hpp`：L2 `Schema<T>`、内置 `Codec<T>` 特化、`Lerp<T>` 与 `blend()`。
+- `include/playback/sdk/runtime.hpp`：L2 `RunMode`、策略查询辅助函数、`TimelineClock`、`SessionTracker`、`observeSession()` 与 `tick()`。
+- `include/playback/sdk/sync.hpp`：L2 `LocalVar<T>`、`ActorVar<T>`、`GlobalVar<T>`、`Effect<T>` 与 `RenderMirror<T>`。
 - `include/playback/sdk/abi.h`：规范的 C99/C++ V1 C ABI 头文件（`PlaybackApiV1`、`playback_acquire_api`），供 C 或 FFI 调用方使用。
-- `include/playback/sdk/playback.hpp`：模块化 C++20 SDK 头文件（直接 `#include "abi.h"`）。
 - `include/playback/sdk/testing.hpp`：提供 `playback::sdk::testing::FakePlayback`，用于脱离游戏运行单元测试。
 
 ### xmake
@@ -116,7 +132,14 @@ target("my-mod")
 | --- | --- |
 | `available()` / `isRecording()` / `isReplaying()` / `isCatchingUp()` | `false` |
 | `state()` | `std::nullopt` |
-| `registerPendingChannels()` | 空操作（客户端线程） |
+| `runMode()` | `RunMode::Live` |
+| `shouldRenderModHud()` / `shouldPlayEffects()` / `allowsPlayerInput()` / `allowsCameraControl()` | `true` |
+| `viewActorId(liveLocalActorId)` | `liveLocalActorId` |
+| `TimelineClock::advance(alpha, realDt)` | `dtSeconds = realDt`、`speed = 1.0f`、`inReplay = false` |
+| `registerPendingChannels()` / `tick()` | 空操作（客户端线程；`tick()` 会在 `RunMode::Live` 下更新 `observeSession()`） |
+| `LocalVar::sample()` / `ActorVar::sample()` / `GlobalVar::sample()` | `std::nullopt` |
+| `LocalVar::resolve()` / `ActorVar::resolve()` / `GlobalVar::resolve()` | `liveValue` |
+| `Effect::trigger()` | 执行本地回调（`shouldPlayEffects()` 为 `true`），`channel().write()` 返回 `false` |
 | `StateChannel::write()` / `writeIfChanged()` / `hasAnyRecords()` / `hasRecords(actor)` / `isRegistered()` | `false` |
 | `StateChannel::latest(actor)` / `latestGlobal()` / `latestAt(actor, tick)` / `latestGlobalAt(tick)` / `sample(actor, t)` / `sampleGlobal(t)` | `std::nullopt` |
 | `StateChannel::range(actor, from, to)` | 空 `std::vector` |
@@ -125,12 +148,14 @@ target("my-mod")
 | `EventChannel::history(actor)` / `globalHistory()` | 空 `std::vector` |
 | `StateChannel::status()` / `EventChannel::status()` | `ChannelStatus::NotLoaded` |
 
-## 文档与示例
+## 学习路径
 
+- [学习中心与专题指南](docs/guides/README.zh-CN.md)：按主题拆解的 L2 指南（指南 01–04，涵盖运行模式策略、时间轴与会话生命周期、声明式状态同步与一次性效果、渲染线程镜像）。
 - [分步教程](docs/tutorial.zh-CN.md)：从一个未接入 Playback 的手电筒 mod 出发，逐步完成追赶静默、录制、回放、插值与 v1 到 v2 格式迁移。
-- [集成指南](docs/integration.zh-CN.md)：`StateChannel` 与 `EventChannel`、分块基线快照、晚加入补发、SBO `Writer`/`Reader`、实体 ID、版本管理、时间轴与插值、单元测试与排错。
+- [集成指南](docs/integration.zh-CN.md)：L1 与 L2 完整参考，涵盖 `StateChannel` 与 `EventChannel`、分块基线快照、晚加入补发、SBO `Writer`/`Reader`、实体 ID、版本管理、时间轴与插值、L2 API 速查表、单元测试与排错。
 - [C ABI 参考](docs/abi.zh-CN.md)：`playback_acquire_api`、`PlaybackApiV1`、`PlaybackState`、`PlaybackRecord`、`PlaybackChannelDesc`、内存生命周期与兼容性规则。
-- 示例代码：[examples/tutorial/](examples/tutorial/)、[examples/flashlight/Flashlight.hpp](examples/flashlight/Flashlight.hpp)、[examples/flashlight/main.cpp](examples/flashlight/main.cpp)。
+- 示例代码：[examples/high_level/main.cpp](examples/high_level/main.cpp)（L2 高级用法示例）、[examples/tutorial/](examples/tutorial/)、[examples/flashlight/](examples/flashlight/)（[Flashlight.hpp](examples/flashlight/Flashlight.hpp)、[main.cpp](examples/flashlight/main.cpp)）。
+- [贡献指南](CONTRIBUTING.md)：分层架构、设计不变量、本地 MSVC/`clang-cl` 构建测试以及单头文件重新生成流程。
 
 ## 许可证
 

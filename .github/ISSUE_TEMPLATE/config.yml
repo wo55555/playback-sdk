@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Learning Hub & Topic Guides
+    url: https://github.com/wo55555/playback-sdk/blob/main/docs/guides/README.md
+    about: Start here for step-by-step integration guides, HUD/camera/timing recipes, and best practices.
+  - name: Integration Guide & C ABI Reference
+    url: https://github.com/wo55555/playback-sdk/blob/main/docs/integration.md
+    about: Detailed reference for StateChannel, EventChannel, thread-safety rules, and troubleshooting.

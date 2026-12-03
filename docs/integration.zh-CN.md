@@ -2,13 +2,13 @@
 
 # 集成指南（V1）
 
-本文档是 V1 C++20 SDK（`dist/playback_sdk.hpp` 或 `include/playback/sdk/playback.hpp`）的完整参考，所有 C++ 类型均位于 `namespace playback::sdk`。
+本文档是 V1 C++20 SDK 的完整参考（包含 L1 + L2 的 `dist/playback_sdk.hpp` / `include/playback/sdk/sdk.hpp`，以及 L1 核心 `include/playback/sdk/playback.hpp`），所有 C++ 类型均位于 `namespace playback::sdk`。
 
-如果是首次接入，建议先阅读 [分步教程](tutorial.zh-CN.md)。结合使用 `StateChannel`（`writeIfChanged`）与 `EventChannel` 的完整示例见 [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp) 与 [examples/flashlight/main.cpp](../examples/flashlight/main.cpp)。
+如果是首次接入，推荐先浏览 [学习中心与专题指南](guides/README.zh-CN.md)（指南 01–04）和 [examples/high_level/main.cpp](../examples/high_level/main.cpp) 了解声明式 L2 工作流，或阅读 [分步教程](tutorial.zh-CN.md) 掌握底层 L1 原语。结合使用 L1 `StateChannel`（`writeIfChanged`）与 `EventChannel` 的完整示例见 [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp) 与 [examples/flashlight/main.cpp](../examples/flashlight/main.cpp)。
 
 ## 引入方式与加载顺序
 
-直接将 `dist/playback_sdk.hpp` 复制到你的 mod 源码目录（或通过 xmake 包引入）。`dist/playback_sdk.hpp` 由 `include/playback/sdk/abi.h` 与 `include/playback/sdk/playback.hpp` 生成，C++ mod 只需这一个头文件，也无需链接 Playback。
+直接将 `dist/playback_sdk.hpp` 复制到你的 mod 源码目录（或通过 xmake 包引入）。`dist/playback_sdk.hpp` 由 `include/playback/sdk/abi.h`、`playback.hpp`、`schema.hpp`、`runtime.hpp`、`sync.hpp` 与 `sdk.hpp` 生成（完整包含 L0、L1、L2），C++ mod 只需这一个头文件，也无需链接 Playback。
 
 建议在 mod 的 LeviLamina `manifest.json` 中把 Playback 声明为可选依赖，这样玩家安装了 Playback 时它会先于你的 mod 加载，未安装时你的 mod 依然能正常启动：
 
@@ -21,10 +21,15 @@
 | API 类别 | 线程安全性 | 是否触发注册？ | 说明 |
 | --- | --- | --- | --- |
 | `available()`、`state()`、`isRecording()`、`isReplaying()`、`isCatchingUp()` | **无锁且线程安全**（任意线程） | **否**（纯只读） | 可安全在渲染线程、后台线程或客户端 tick 中调用 |
+| L2 策略查询（`runMode()`、`shouldRenderModHud()`、`shouldPlayEffects()`、`allowsPlayerInput()`、`allowsCameraControl()`、`viewActorId()`） | **无锁且线程安全**（任意线程） | **否**（纯只读） | 基于 `state()` 构建；未安装 Playback 时返回安全的实时默认值 |
+| `RenderMirror<T>::load()`、`tryLoad()`、`hasValue()`、`version()` | **线程安全**（`kLockFree` 为真时使用无锁 seqlock，否则互斥锁） | **否** | 可安全在渲染线程或后台线程读取 |
+| `TimelineClock::advance()`、`TimelineClock::reset()` | **单消费者 / 任意线程** | **否** | 不持有任何共享全局状态；每个消费者或线程可独立拥有实例 |
+| `tick()`、`observeSession()` | **仅限客户端线程** | `tick()` 会调用 `registerPendingChannels()` | `observeSession()` 仅注册节点；由 `tick()` 驱动通道注册与生命周期回调 |
 | `registerPendingChannels()`、`channel.ensureRegistered()`、`channel.unregister()` | **仅限客户端线程** | 是（`unregister()` 为注销） | 禁止在后台线程或渲染线程调用 |
-| `write()`、`writeIfChanged()`、`resetWriteCache()` | **仅限客户端线程** | 是（`write*`） | 写入方法同时会检查录制状态 |
+| `write()`、`writeIfChanged()`、`resetWriteCache()` 及 L2 `LocalVar`/`ActorVar`/`GlobalVar`/`Effect`（`sync()`、`sample()`、`resolve()`、`trigger()`、`recordOnly()`） | **仅限客户端线程** | 是（`sync`/`sample`/`resolve`/`trigger`/`write*`） | 底层依赖非线程同步的客户端线程通道存储 |
+| `RenderMirror<T>::publish()`、`clear()` | **仅限客户端线程**（写入端） | **否** | 在客户端线程解析后发布快照，供渲染或后台线程读取 |
 | 通道查询（`latest()`、`latestAt()`、`sample()`、`range()`、`hasRecords()`、`history()`、`hasHistory()` 等） | **仅限客户端线程** | 是 | 通道内部存储无锁，由客户端线程更新 |
-| Playback 回调（`onRecord`、`onEvent`、`onReset`） | **在客户端线程触发** | — | 回调内抛出的异常会被 SDK 捕获并计入 `callbackErrors()` |
+| Playback 与 L2 回调（`onRecord`、`onEvent`、`onReset`、`onReplayChange`、`Effect` 处理器、`SessionCallbacks`） | **在客户端线程触发** | — | L1 回调内抛出的异常会被 SDK 捕获并计入 `callbackErrors()` |
 
 > **重要提示**：由于 `state()`、`available()`、`isRecording()`、`isReplaying()` 和 `isCatchingUp()` 是纯只读查询，调用它们**不会**触发任何通道注册。
 
@@ -250,6 +255,54 @@ void testStateAndChunkSeek() {
 | 共有 | `ensureRegistered()`、`unregister()`、`write([actor,] value)`、`setOnReset(cb)`、`status()`、`isRegistered()`、`name()`、`version()`、`resetCount()`、`decodeErrors()`、`callbackErrors()` |
 | `StateChannel<T>` | `writeIfChanged([actor,] value)`、`resetWriteCache()`、`setOnRecord(cb)`、`clearRecords()`、`hasAnyRecords()`、`hasRecords(actor)`、`latest(actor)` / `latestGlobal()`、`latestAt(actor, tick)` / `latestGlobalAt(tick)`、`sample(actor, t)` / `sampleGlobal(t)`、`range(actor, fromTick, toTick)` |
 | `EventChannel<T>` | `setOnEvent(cb)`、`setDeliverCatchUp(bool)` / `deliverCatchUp()`、`setRetainHistory(bool)` / `retainHistory()`、`clearHistory()`、`hasAnyHistory()`、`hasHistory(actor)`、`history(actor)` / `globalHistory()` |
+
+## 高级 L2 API 速查表
+
+L2 头文件（`include/playback/sdk/schema.hpp`、`runtime.hpp`、`sync.hpp`，已聚合在 `sdk.hpp` 与 `dist/playback_sdk.hpp` 中）直接构建在 L1 之上，提供声明式序列化、策略查询、时间轴与会话工具、同步变量和跨线程快照。关于专题讲解（指南 01–04）与完整示例，请参阅 [学习中心](guides/README.zh-CN.md)、[专题指南 3：声明式状态同步与一次性效果](guides/03-sync-state-and-effects.zh-CN.md) 与 [examples/high_level/main.cpp](../examples/high_level/main.cpp)。
+
+### 策略与运行环境查询（`runtime.hpp`）
+
+| 符号 | 线程安全性 | 核心语义 |
+| --- | --- | --- |
+| `RunMode` | 值类型 | `Live`、`Recording`、`RecordingPaused`、`Replay`、`ReplayPaused`、`Preview`、`Exporting` |
+| `runMode()` / `runMode(State const&)` | 无锁、任意线程 | 将 `State` 映射为 `RunMode`（Playback 未加载时默认返回 `RunMode::Live`） |
+| `shouldRenderModHud()` / `shouldRenderModHud(State const&)` | 无锁、任意线程 | 返回 `s.shouldShowModHud()`（未加载 Playback 时为 `true`） |
+| `shouldPlayEffects()` / `shouldPlayEffects(State const&)` | 无锁、任意线程 | 返回 `!s.isCatchingUp()`（未加载 Playback 时为 `true`） |
+| `allowsPlayerInput()` / `allowsPlayerInput(State const&)` | 无锁、任意线程 | 返回 `!s.isReplaying() && !s.isExporting()`（未加载 Playback 时为 `true`） |
+| `allowsCameraControl()` / `allowsCameraControl(State const&)` | 无锁、任意线程 | 返回 `!s.isReplaying() && !s.isExporting() && !s.isCameraPreviewing()`（未加载时为 `true`） |
+| `viewActorId(liveLocalActorId)` / `viewActorId(State const&, liveLocalActorId)` | 无锁、任意线程 | 非回放返回 `liveLocalActorId`，第一/三人称回放返回 `followedActorRuntimeId`，自由相机返回 `0` |
+
+### 时间轴与会话生命周期（`runtime.hpp`）
+
+| 符号 | 线程安全性 | 主要成员与核心语义 |
+| --- | --- | --- |
+| `ClockStep` | 值类型 | `timeSeconds`、`tick`、`dtSeconds`、`speed`、`inReplay`、`paused`、`jumped` |
+| `TimelineClock` | 单消费者 / 任意线程 | `kTicksPerSecond`（`20.0`）、`kSecondsPerTick`（`0.05`）、`advance([pbState,] frameAlpha, realDtSeconds)`、`reset()` |
+| `SessionCallbacks` | 结构体 | `onRecordingStart`、`onRecordingStop`、`onReplayEnter`、`onReplayExit`、`onSeek(tick, generation)`、`onExportStart`、`onExportEnd`、`onCameraModeChange(prev, curr)`、`onModHudVisibilityChange(visible)`、`onRunModeChange(prev, curr)` |
+| `SessionTracker` | 调用方持有 | 状态跃迁边沿检测器：`update([current,] callbacks)`、`reset()`、`lastRunMode()` |
+| `observeSession(callbacks)` / `SessionSubscription` | 仅限客户端线程 | 注册由 `tick()` 驱动的 `SessionCallbacks` 观察者；只可移动的 RAII 句柄，提供 `active()`、`unsubscribe()` |
+| `tick()` | 仅限客户端线程 | 调用 `registerPendingChannels()` 并向活跃的 `observeSession()` 订阅者派发 `SessionTracker` 转换事件 |
+
+### 声明式 Schema 与插值（`schema.hpp`）
+
+| 符号 | 核心语义 |
+| --- | --- |
+| `Schema<T>` | 特化定义 `static constexpr auto fields = std::tuple{ field(&T::m), ... };`（或 `static auto fields()`），以及可选 `version`（默认 `1`）和 `minVersion`（默认 `1`）；自动生成 `Codec<T>` |
+| `field(&T::member)`（`FieldSpec`） | `.since(version [, defaultValue])`、`.step()`（`BlendMode::Step`，默认）、`.lerp()`（`BlendMode::Linear`）、`.lerpAngleDeg()`（`BlendMode::AngleDeg`）、`.lerpAngleRad()`（`BlendMode::AngleRad`）、`.varint()`（非 `bool` 整数使用 LEB128/ZigZag） |
+| 内置 `Codec<T>` | 内置支持 `bool`、定长整数（`u8`..`u64`、`i8`..`i64`）、`float`、`double`、`std::string`、枚举、`std::array<T, N>`、`std::vector<T>`、`std::optional<T>` 与所有 `Schema<T>` 结构体 |
+| `Lerp<T>`、`lerpAngleDeg`、`lerpAngleRad`、`blend(prev, curr, alpha)` | 为自定义类型特化 `Lerp<T>::blend(prev, curr, alpha)`（内置支持 `float`/`double`）。`blend()` 优先使用 `Lerp<T>`，其次按字段执行 `Schema<T>` 插值，否则返回 `curr`。 |
+
+### 同步变量、一次性效果与渲染镜像（`sync.hpp`）
+
+使用模式详见 [专题指南 3：声明式状态同步与一次性效果](guides/03-sync-state-and-effects.zh-CN.md)。
+
+| 符号 | 线程安全性 | 主要方法与选项 |
+| --- | --- | --- |
+| `LocalVar<T>` | 仅限客户端线程 | 本地玩家客户端状态（回放时重映射为 `recordedPlayerRuntimeId`）。`VarOptions<T>`（`onReplayChange(actorId, prev, curr)`、`onReset()`、`interpolate = true`）；`sync(liveLocalActorId, liveValue)`、`sample(actorId, frameAlpha = 0.0f)`、`sampleLocal(frameAlpha = 0.0f)`、`resolve(actorId, liveValue, frameAlpha = 0.0f)`、`resolveLocal(liveValue, frameAlpha = 0.0f)`、`channel()`、`ensureRegistered()`、`unregister()` |
+| `ActorVar<T>` | 仅限客户端线程 | 按实体同步的客户端状态（`VarOptions<T>`）；`sync(actorId, liveValue)`、`sample(actorId, frameAlpha = 0.0f)`、`resolve(actorId, liveValue, frameAlpha = 0.0f)`、`channel()`、`ensureRegistered()`、`unregister()` |
+| `GlobalVar<T>` | 仅限客户端线程 | 挂载在 `kGlobalActorId` 的世界全局状态（`GlobalVarOptions<T>`：`onReplayChange(prev, curr)`、`onReset()`、`interpolate = true`）；`sync(liveValue)`、`sample(frameAlpha = 0.0f)`、`resolve(liveValue, frameAlpha = 0.0f)`、`channel()`、`ensureRegistered()`、`unregister()` |
+| `Effect<T>` / `Effect<void>` | 仅限客户端线程 | 基于 `EventChannel` 的一次性效果（`EffectOptions`：`onReset()`、`deliverCatchUp = false`、`retainHistory = false`）；`trigger([actorId,] event)` / `triggerGlobal(...)`、`recordOnly([actorId,] event)` / `recordOnlyGlobal(...)`、`channel()`、`ensureRegistered()`、`unregister()` |
+| `RenderMirror<T>` | 写入：客户端线程；读取：任意线程 | 跨线程快照桥梁（当 `T` 可平凡复制且可默认构造时 `kLockFree` 使用无锁原子 seqlock，否则互斥锁回退）；`publish(value)`、`clear()`、`hasValue()`、`load()`、`tryLoad()`、`version()` |
 
 ## 排错清单
 

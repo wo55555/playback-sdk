@@ -2,13 +2,13 @@ English | [简体中文](integration.zh-CN.md)
 
 # Integration Guide (V1)
 
-This reference covers the V1 C++20 SDK (`dist/playback_sdk.hpp` or `include/playback/sdk/playback.hpp`). All C++ types live in `namespace playback::sdk`.
+This reference covers the V1 C++20 SDK (`dist/playback_sdk.hpp` or `include/playback/sdk/sdk.hpp` for L1 + L2, and `include/playback/sdk/playback.hpp` for L1 core). All C++ types live in `namespace playback::sdk`.
 
-If you are starting from scratch, read the [Step-by-Step Tutorial](tutorial.md) first. For a combined `StateChannel` + `EventChannel` write-on-change example, see [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp) and [examples/flashlight/main.cpp](../examples/flashlight/main.cpp).
+If you are starting from scratch, check the [Learning Hub & Topic Guides](guides/README.md) (Guides 01–04) and [examples/high_level/main.cpp](../examples/high_level/main.cpp) for the declarative L2 workflow, or read the [Step-by-Step Tutorial](tutorial.md) to learn the L1 primitives underneath. For a combined L1 `StateChannel` + `EventChannel` write-on-change example, see [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp) and [examples/flashlight/main.cpp](../examples/flashlight/main.cpp).
 
 ## Vendoring and Dependencies
 
-Copy `dist/playback_sdk.hpp` into your mod's source tree (or use the xmake package). `dist/playback_sdk.hpp` is generated from `include/playback/sdk/abi.h` and `include/playback/sdk/playback.hpp`, so C++ mods need only one file and link nothing against Playback.
+Copy `dist/playback_sdk.hpp` into your mod's source tree (or use the xmake package). `dist/playback_sdk.hpp` is generated from `include/playback/sdk/abi.h`, `playback.hpp`, `schema.hpp`, `runtime.hpp`, `sync.hpp`, and `sdk.hpp` (including L0, L1, and L2), so C++ mods need only one file and link nothing against Playback.
 
 Declare Playback as an optional dependency in your mod's LeviLamina `manifest.json` so Playback loads first when installed while your mod still loads when Playback is absent:
 
@@ -21,10 +21,15 @@ Declare Playback as an optional dependency in your mod's LeviLamina `manifest.js
 | API Category | Thread Safety | Triggers Registration? | Notes |
 | --- | --- | --- | --- |
 | `available()`, `state()`, `isRecording()`, `isReplaying()`, `isCatchingUp()` | **Lock-free & thread-safe** (any thread) | **No** (pure read-only) | Safe from render threads, background threads, or client ticks |
+| L2 policy queries (`runMode()`, `shouldRenderModHud()`, `shouldPlayEffects()`, `allowsPlayerInput()`, `allowsCameraControl()`, `viewActorId()`) | **Lock-free & thread-safe** (any thread) | **No** (pure read-only) | Built on `state()`; return safe live defaults when Playback is absent |
+| `RenderMirror<T>::load()`, `tryLoad()`, `hasValue()`, `version()` | **Thread-safe** (lock-free seqlock when `kLockFree` is true, else mutex) | **No** | Safe to read from render or background threads |
+| `TimelineClock::advance()`, `TimelineClock::reset()` | **Per-consumer / any thread** | **No** | Holds no shared globals; each consumer or thread owns its own instance |
+| `tick()`, `observeSession()` | **Client thread only** | `tick()` calls `registerPendingChannels()` | `observeSession()` only registers a callback node; `tick()` drives registration and callbacks |
 | `registerPendingChannels()`, `channel.ensureRegistered()`, `channel.unregister()` | **Client thread only** | Yes (`unregister()` unregisters) | Never call from background or render threads |
-| `write()`, `writeIfChanged()`, `resetWriteCache()` | **Client thread only** | Yes (`write*`) | Write methods also check recording state |
+| `write()`, `writeIfChanged()`, `resetWriteCache()`, L2 `LocalVar`/`ActorVar`/`GlobalVar`/`Effect` (`sync()`, `sample()`, `resolve()`, `trigger()`, `recordOnly()`) | **Client thread only** | Yes (`sync`/`sample`/`resolve`/`trigger`/`write*`) | Built on unsynchronized client-thread channel stores |
+| `RenderMirror<T>::publish()`, `clear()` | **Client thread only** (writer) | **No** | Publish resolved snapshots on the client thread for render/background readers |
 | Channel queries (`latest()`, `latestAt()`, `sample()`, `range()`, `hasRecords()`, `history()`, `hasHistory()`, etc.) | **Client thread only** | Yes | Channel stores are unsynchronized and mutated on the client thread |
-| Playback callbacks (`onRecord`, `onEvent`, `onReset`) | **Invoked on client thread** | — | Exceptions are caught by the SDK and counted in `callbackErrors()` |
+| Playback & L2 callbacks (`onRecord`, `onEvent`, `onReset`, `onReplayChange`, `Effect` handler, `SessionCallbacks`) | **Invoked on client thread** | — | L1 callback exceptions are caught by the SDK and counted in `callbackErrors()` |
 
 > **Important:** Because `state()`, `available()`, `isRecording()`, `isReplaying()`, and `isCatchingUp()` are pure read-only, calling them **does not** register any channels.
 
@@ -250,6 +255,54 @@ Key `FakePlayback` controls:
 | Both | `ensureRegistered()`, `unregister()`, `write([actor,] value)`, `setOnReset(cb)`, `status()`, `isRegistered()`, `name()`, `version()`, `resetCount()`, `decodeErrors()`, `callbackErrors()` |
 | `StateChannel<T>` | `writeIfChanged([actor,] value)`, `resetWriteCache()`, `setOnRecord(cb)`, `clearRecords()`, `hasAnyRecords()`, `hasRecords(actor)`, `latest(actor)` / `latestGlobal()`, `latestAt(actor, tick)` / `latestGlobalAt(tick)`, `sample(actor, t)` / `sampleGlobal(t)`, `range(actor, fromTick, toTick)` |
 | `EventChannel<T>` | `setOnEvent(cb)`, `setDeliverCatchUp(bool)` / `deliverCatchUp()`, `setRetainHistory(bool)` / `retainHistory()`, `clearHistory()`, `hasAnyHistory()`, `hasHistory(actor)`, `history(actor)` / `globalHistory()` |
+
+## High-Level L2 API Reference
+
+The L2 headers (`include/playback/sdk/schema.hpp`, `runtime.hpp`, `sync.hpp`, bundled in `sdk.hpp` and `dist/playback_sdk.hpp`) layer declarative serialization, policy helpers, timeline/session utilities, synced variables, and cross-thread snapshots directly on top of L1. For guided walkthroughs (Guides 01–04) and an end-to-end sample, see the [Learning Hub](guides/README.md), [Guide 3: Declarative State Sync & One-Shot Effects](guides/03-sync-state-and-effects.md), and [examples/high_level/main.cpp](../examples/high_level/main.cpp).
+
+### Policy & Environment (`runtime.hpp`)
+
+| Symbol | Thread Safety | Semantics |
+| --- | --- | --- |
+| `RunMode` | Value type | `Live`, `Recording`, `RecordingPaused`, `Replay`, `ReplayPaused`, `Preview`, `Exporting` |
+| `runMode()` / `runMode(State const&)` | Lock-free, any thread | Maps `State` to `RunMode` (defaults to `RunMode::Live` when Playback is absent) |
+| `shouldRenderModHud()` / `shouldRenderModHud(State const&)` | Lock-free, any thread | Returns `s.shouldShowModHud()` (`true` when Playback is absent) |
+| `shouldPlayEffects()` / `shouldPlayEffects(State const&)` | Lock-free, any thread | Returns `!s.isCatchingUp()` (`true` when Playback is absent) |
+| `allowsPlayerInput()` / `allowsPlayerInput(State const&)` | Lock-free, any thread | Returns `!s.isReplaying() && !s.isExporting()` (`true` when Playback is absent) |
+| `allowsCameraControl()` / `allowsCameraControl(State const&)` | Lock-free, any thread | Returns `!s.isReplaying() && !s.isExporting() && !s.isCameraPreviewing()` (`true` when absent) |
+| `viewActorId(liveLocalActorId)` / `viewActorId(State const&, liveLocalActorId)` | Lock-free, any thread | Returns `liveLocalActorId` outside replay, `followedActorRuntimeId` in 1st/3rd-person replay, `0` in freecam |
+
+### Timeline & Session Lifecycle (`runtime.hpp`)
+
+| Symbol | Thread Safety | Key Members / Semantics |
+| --- | --- | --- |
+| `ClockStep` | Value type | `timeSeconds`, `tick`, `dtSeconds`, `speed`, `inReplay`, `paused`, `jumped` |
+| `TimelineClock` | Per-consumer / any thread | `kTicksPerSecond` (`20.0`), `kSecondsPerTick` (`0.05`), `advance([pbState,] frameAlpha, realDtSeconds)`, `reset()` |
+| `SessionCallbacks` | Struct | `onRecordingStart`, `onRecordingStop`, `onReplayEnter`, `onReplayExit`, `onSeek(tick, generation)`, `onExportStart`, `onExportEnd`, `onCameraModeChange(prev, curr)`, `onModHudVisibilityChange(visible)`, `onRunModeChange(prev, curr)` |
+| `SessionTracker` | Caller-owned | Edge-detector with `update([current,] callbacks)`, `reset()`, `lastRunMode()` |
+| `observeSession(callbacks)` / `SessionSubscription` | Client thread only | Registers a `SessionCallbacks` observer driven by `tick()`; RAII move-only handle with `active()`, `unsubscribe()` |
+| `tick()` | Client thread only | Calls `registerPendingChannels()` and dispatches `SessionTracker` transitions to active `observeSession()` subscribers |
+
+### Declarative Schema & Interpolation (`schema.hpp`)
+
+| Symbol | Semantics |
+| --- | --- |
+| `Schema<T>` | Specialize with `static constexpr auto fields = std::tuple{ field(&T::m), ... };` (or `static auto fields()`), plus optional `version` (default `1`) and `minVersion` (default `1`). Automatically provides `Codec<T>`. |
+| `field(&T::member)` (`FieldSpec`) | `.since(version [, defaultValue])`, `.step()` (`BlendMode::Step`, default), `.lerp()` (`BlendMode::Linear`), `.lerpAngleDeg()` (`BlendMode::AngleDeg`), `.lerpAngleRad()` (`BlendMode::AngleRad`), `.varint()` (LEB128/ZigZag for non-bool integrals) |
+| Built-in `Codec<T>` | Built-in specializations for `bool`, fixed integers (`u8`..`u64`, `i8`..`i64`), `float`, `double`, `std::string`, enums, `std::array<T, N>`, `std::vector<T>`, `std::optional<T>`, and `Schema<T>` structs |
+| `Lerp<T>`, `lerpAngleDeg`, `lerpAngleRad`, `blend(prev, curr, alpha)` | Specialize `Lerp<T>::blend(prev, curr, alpha)` for custom types (built-in for `float`/`double`). `blend()` uses `Lerp<T>`, else per-field `Schema<T>`, else returns `curr`. |
+
+### Synced Variables, Effects & Render Mirror (`sync.hpp`)
+
+See [Guide 3: Declarative State Sync & One-Shot Effects](guides/03-sync-state-and-effects.md) for usage patterns.
+
+| Symbol | Thread Safety | Key Methods & Options |
+| --- | --- | --- |
+| `LocalVar<T>` | Client thread only | Local player client state (remapped to `recordedPlayerRuntimeId` during replay). `VarOptions<T>` (`onReplayChange(actorId, prev, curr)`, `onReset()`, `interpolate = true`); `sync(liveLocalActorId, liveValue)`, `sample(actorId, frameAlpha = 0.0f)`, `sampleLocal(frameAlpha = 0.0f)`, `resolve(actorId, liveValue, frameAlpha = 0.0f)`, `resolveLocal(liveValue, frameAlpha = 0.0f)`, `channel()`, `ensureRegistered()`, `unregister()` |
+| `ActorVar<T>` | Client thread only | Per-actor client state (`VarOptions<T>`); `sync(actorId, liveValue)`, `sample(actorId, frameAlpha = 0.0f)`, `resolve(actorId, liveValue, frameAlpha = 0.0f)`, `channel()`, `ensureRegistered()`, `unregister()` |
+| `GlobalVar<T>` | Client thread only | World-global state under `kGlobalActorId` (`GlobalVarOptions<T>`: `onReplayChange(prev, curr)`, `onReset()`, `interpolate = true`); `sync(liveValue)`, `sample(frameAlpha = 0.0f)`, `resolve(liveValue, frameAlpha = 0.0f)`, `channel()`, `ensureRegistered()`, `unregister()` |
+| `Effect<T>` / `Effect<void>` | Client thread only | One-shot effect on `EventChannel` (`EffectOptions`: `onReset()`, `deliverCatchUp = false`, `retainHistory = false`); `trigger([actorId,] event)` / `triggerGlobal(...)`, `recordOnly([actorId,] event)` / `recordOnlyGlobal(...)`, `channel()`, `ensureRegistered()`, `unregister()` |
+| `RenderMirror<T>` | Writer: client thread; Readers: any thread | Snapshot bridge (`kLockFree` atomic seqlock for trivially copyable, default-constructible `T`; mutex fallback otherwise). `publish(value)`, `clear()`, `hasValue()`, `load()`, `tryLoad()`, `version()` |
 
 ## Troubleshooting
 

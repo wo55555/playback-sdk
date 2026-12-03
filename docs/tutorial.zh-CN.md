@@ -12,6 +12,8 @@ xmake run tutorial-step0   # 一直到 tutorial-step5
 
 所有步骤都会跑同一段 10 tick 时间轴：手电筒在第 3 tick 打开、第 7 tick 关闭，同时包含本地玩家（`kLocal`，回放时对应 `kReplayPlayer`）和另一名由 `FlashlightPacket` 同步的玩家（`kRemote`）。
 
+> **想用更简洁的 L2 高级 SDK 路径？** 下方的 Step 0–5 演示的是底层 L1 基础（`Codec<T>`、`StateChannel<T>`、`sample()`、`std::lerp`）。如果你想跳过手写编解码与插值样板代码，可以直接阅读 [专题指南 3：声明式状态同步与一次性效果](guides/03-sync-state-and-effects.zh-CN.md) 并参考 [examples/high_level/main.cpp](../examples/high_level/main.cpp)（`xmake run high-level-example`），用 `Schema<T>`、`LocalVar<T>` 与 `Effect<T>` 自动完成 `Codec`、`sample()`、`lerp()` 与回放边沿回调。
+
 ## Step 0：原始 mod
 
 源码：[examples/tutorial/step0_original.cpp](../examples/tutorial/step0_original.cpp)。
@@ -167,4 +169,5 @@ if (pb && pb->isReplaying()) {
 
 ## 下一步
 
-继续阅读 [集成指南](integration.zh-CN.md)，了解线程安全规则、`EventChannel<T>`、纯回调通道所需的 `registerPendingChannels()`、`writeIfChanged()`、HUD 可见性（`shouldShowModHud()`）、分块基线快照、晚加入补发以及使用 `FakePlayback` 编写单元测试。
+- 前往 [学习中心与专题指南](guides/README.zh-CN.md)（指南 01–04）并结合 [examples/high_level/main.cpp](../examples/high_level/main.cpp)，了解如何使用声明式 L2 高级接口（`Schema<T>`、`LocalVar<T>`、`ActorVar<T>`、`GlobalVar<T>`、`Effect<T>`、`TimelineClock`、`observeSession()`、`RenderMirror<T>`）。
+- 继续阅读 [集成指南](integration.zh-CN.md)，查阅完整的 L1 与 L2 参考、线程安全规则、`EventChannel<T>`、纯回调通道所需的 `registerPendingChannels()`、`writeIfChanged()`、HUD 可见性（`shouldShowModHud()`）、分块基线快照、晚加入补发以及使用 `FakePlayback` 编写单元测试。
