@@ -5,11 +5,11 @@
 面向 Playback（Minecraft Bedrock Windows x64 与 Android / Linux 的 LeviLamina 客户端录像 mod）的纯头文件 C++20 SDK 与稳定 V1 C ABI。只需将生成的单个头文件 `dist/playback_sdk.hpp` 复制到你的 mod 源码中，无需链接任何库；玩家也无需额外下载 SDK。
 
 > [!NOTE]
-> `v1.0.0-alpha.1` 为 SemVer 预发布版本：V1 C ABI（[`abi.h`](include/playback/sdk/abi.h)）已冻结并与 Playback 保持同步，L2 C++20 接口在 `1.0.0` 正式版之前的 alpha/beta 阶段仍可能会继续打磨易用性。详见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/wo55555/playback-sdk/releases)。
+> `v1.0.0-alpha.1` 为 SemVer 预发布版本：V1 C ABI（[`abi.h`](include/playback/sdk/abi.h)）已冻结并与 Playback 保持同步，高层 C++20 辅助接口（`schema.hpp`、`runtime.hpp`、`sync.hpp`）在 `1.0.0` 正式版之前的 alpha/beta 阶段仍可能会继续打磨易用性。详见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/wo55555/playback-sdk/releases)。
 
 ## 你的 mod 需要接入吗？
 
-在动手写代码之前，先对照以下三个层级判断你的功能需要做到哪一步。
+在动手写代码之前，先对照以下三种接入程度判断你的功能需要做到哪一步。
 
 ### 1. 无需修改
 
@@ -39,17 +39,17 @@ if (playback::sdk::shouldPlayEffects()) {
 - `allowsCameraControl()`：控制 mod 是否可直接接管相机（`!isReplaying() && !isExporting() && !isCameraPreviewing()`）。
 - `viewActorId(liveLocalActorId)`：返回相机当前正在观察的实体 ID（非回放返回 `liveLocalActorId`，第一/三人称回放返回 `followedActorRuntimeId`，自由相机返回 `0`）。
 
-### 3. 声明式同步与语义通道
+### 3. 声明式同步与核心通道
 
-对于只存在于本地客户端、从未通过网络同步的数据，推荐直接使用 **L2 声明式接口**，或在需要精细控制时直接使用其底层的 **L1 语义通道**：
+对于只存在于本地客户端、从未通过网络同步的数据，可以通过通道接入录制与回放。推荐使用**声明式与运行时接口**减少样板代码，或在需要完全手动控制时直接使用底层的**核心通道接口**：
 
-- **L2 声明式接口（`schema.hpp`、`runtime.hpp`、`sync.hpp`）**：直接构建在 `StateChannel<T>` 与 `EventChannel<T>` 之上：
+- **声明式接口（`schema.hpp`、`runtime.hpp`、`sync.hpp`——推荐）**：直接构建在 `StateChannel<T>` 与 `EventChannel<T>` 之上：
   - `Schema<T>` + `field(&T::member)`：自动生成 `Codec<T>`，声明式支持版本演进（`.since(v, fallback)`）、变长整数（`.varint()`）以及逐字段帧间插值 `Lerp<T>` / `blend()`（`.lerp()`、`.lerpAngleDeg()`、`.lerpAngleRad()`）。
-  - `LocalVar<T>`、`ActorVar<T>`、`GlobalVar<T>`：基于 `StateChannel<T>` 的高级状态同步变量，提供 `sync()`、`sample()`、`resolve()`、自动子 tick `blend()` 以及 `onReplayChange` 边沿回调。
-  - `Effect<T>` / `Effect<void>`：基于 `EventChannel<T>` 的声明式一次性效果，提供 `trigger()`、`recordOnly()` 与自动追赶静默。
+  - `LocalVar<T>`、`ActorVar<T>`、`GlobalVar<T>`：高级同步状态变量，提供 `sync()`、`sample()`、`resolve()`、自动子 tick `blend()` 以及 `onReplayChange` 边沿回调。
+  - `Effect<T>` / `Effect<void>`：高级一次性效果，提供 `trigger()`、`recordOnly()` 与自动追赶静默。
   - `TimelineClock`、`observeSession()` / `tick()`：统一的实时/回放时间步长与会话生命周期切换回调。
   - `RenderMirror<T>`：从客户端线程向渲染或后台线程发布快照的线程安全桥梁（当 `T` 可平凡复制且可默认构造时使用无锁 seqlock）。
-- **L1 语义通道（`playback.hpp`）**：
+- **核心通道接口（`playback.hpp`——需要完全手动控制时使用）**：
   - **`playback::sdk::StateChannel<T>`**（`PLAYBACK_CHANNEL_STATE`）：持久的实体或全局状态（如手电筒开关与亮度、第一人称动画状态、HUD 模式）。Playback 会在每个回放分块（chunk）边界自动为每个 `(channel, actor)` 拍摄最新负载快照，并在通道晚加入（late-join）时自动补发活跃状态；支持 `writeIfChanged()` 去重、`latest()` / `latestAt()` / `range()` 查询与帧间插值 `sample()`（及对应的 `*Global` 全局接口）。
   - **`playback::sdk::EventChannel<T>`**（`PLAYBACK_CHANNEL_EVENT`）：边沿触发的一次性事件（如音效、粒子、闪光、冲击）。不会在分块边界拍摄快照，默认自动静默丢弃跳转追赶期间的事件（`deliverCatchUp = false`），且默认零历史内存开销（按需开启 `retainHistory = true` 后可通过 `history()` / `globalHistory()` 查询）。
 
@@ -92,12 +92,12 @@ Light renderLight(int64_t actor, Light const& live, float frameAlpha) {
 
 直接从 `https://github.com/wo55555/playback-sdk` 复制 `dist/playback_sdk.hpp` 到你的 mod 源码目录。该文件由 `scripts/generate_single_header.py` 从 `include/playback/sdk/abi.h`、`playback.hpp`、`schema.hpp`、`runtime.hpp`、`sync.hpp` 与 `sdk.hpp` 自动生成，C++ mod 只需这一个文件。
 
-- `dist/playback_sdk.hpp`：生成的自包含单头文件 C++20 SDK（包含 `playback::sdk` L1 + L2 与内联 V1 C ABI）。
+- `dist/playback_sdk.hpp`：生成的自包含单头文件 C++20 SDK（包含完整的 `playback::sdk` 声明式与运行时接口、核心通道接口以及内联 V1 C ABI）。
 - `include/playback/sdk/sdk.hpp`：模块化 C++20 聚合头文件（包含 `playback.hpp`、`schema.hpp`、`runtime.hpp` 与 `sync.hpp`）。
-- `include/playback/sdk/playback.hpp`：L1 核心 C++20 SDK（`State`、`Writer`、`Reader`、`Codec`、`StateChannel`、`EventChannel`；内含 `abi.h`）。
-- `include/playback/sdk/schema.hpp`：L2 `Schema<T>`、内置 `Codec<T>` 特化、`Lerp<T>` 与 `blend()`。
-- `include/playback/sdk/runtime.hpp`：L2 `RunMode`、策略查询辅助函数、`TimelineClock`、`SessionTracker`、`observeSession()` 与 `tick()`。
-- `include/playback/sdk/sync.hpp`：L2 `LocalVar<T>`、`ActorVar<T>`、`GlobalVar<T>`、`Effect<T>` 与 `RenderMirror<T>`。
+- `include/playback/sdk/playback.hpp`：核心通道 C++20 接口（`State`、`Writer`、`Reader`、`Codec`、`StateChannel`、`EventChannel`；内含 `abi.h`）。
+- `include/playback/sdk/schema.hpp`：声明式 `Schema<T>`、内置 `Codec<T>` 特化、`Lerp<T>` 与 `blend()`。
+- `include/playback/sdk/runtime.hpp`：运行时辅助工具（`RunMode`、策略查询函数、`TimelineClock`、`SessionTracker`、`observeSession()` 与 `tick()`）。
+- `include/playback/sdk/sync.hpp`：高层同步原语（`LocalVar<T>`、`ActorVar<T>`、`GlobalVar<T>`、`Effect<T>` 与 `RenderMirror<T>`）。
 - `include/playback/sdk/abi.h`：规范的 C99/C++ V1 C ABI 头文件（`PlaybackApiV1`、`playback_acquire_api`），供 C 或 FFI 调用方使用。
 - `include/playback/sdk/testing.hpp`：提供 `playback::sdk::testing::FakePlayback`，用于脱离游戏运行单元测试。
 
@@ -153,13 +153,17 @@ target("my-mod")
 
 ## 学习路径
 
-- [学习中心与专题指南](docs/guides/README.zh-CN.md)：按主题拆解的 L2 指南（指南 01–04，涵盖运行模式策略、时间轴与会话生命周期、声明式状态同步与一次性效果、渲染线程镜像）。
-- [分步教程](docs/tutorial.zh-CN.md)：从一个未接入 Playback 的手电筒 mod 出发，逐步完成追赶静默、录制、回放、插值与 v1 到 v2 格式迁移。
-- [集成指南](docs/integration.zh-CN.md)：L1 与 L2 完整参考，涵盖 `StateChannel` 与 `EventChannel`、分块基线快照、晚加入补发、SBO `Writer`/`Reader`、实体 ID、版本管理、时间轴与插值、L2 API 速查表、单元测试与排错。
-- [C ABI 参考](docs/abi.zh-CN.md)：`playback_acquire_api`、`PlaybackApiV1`、`PlaybackState`、`PlaybackRecord`、`PlaybackChannelDesc`、内存生命周期与兼容性规则。
-- 示例代码：[examples/high_level/main.cpp](examples/high_level/main.cpp)（L2 高级用法示例）、[examples/tutorial/](examples/tutorial/)、[examples/flashlight/](examples/flashlight/)（[Flashlight.hpp](examples/flashlight/Flashlight.hpp)、[main.cpp](examples/flashlight/main.cpp)）。
-- [贡献指南](CONTRIBUTING.md)：分层架构、设计不变量、本地 MSVC/`clang-cl` 构建测试以及单头文件重新生成流程。
-- [更新日志](CHANGELOG.md)：各版本发布说明与变更记录。
+按你的学习方式选择最合适的入口：
+
+| 入口文档 | 适合人群 / 场景 | 内容概览 |
+| --- | --- | --- |
+| [**专题指南**](docs/guides/README.zh-CN.md)（推荐） | 按功能快速接入 | 指南 01–04：运行模式与门控策略、时间轴与会话生命周期、声明式状态同步与一次性效果、渲染线程镜像与单元测试。 |
+| [**分步教程**](docs/tutorial.zh-CN.md) | 跟着实例动手学 | 从未接入 Playback 的手电筒 mod 出发，逐步实现追赶静默、录制、回放、插值、v1 到 v2 迁移，并用 `Schema<T>` + `LocalVar<T>` 精简代码。 |
+| [**集成指南**](docs/integration.zh-CN.md) | 完整 C++20 参考 | 涵盖声明式与运行时接口及核心通道接口的完整参考：分块基线快照、晚加入补发、SBO `Writer`/`Reader`、实体 ID、版本演进、线程模型、测试与排错。 |
+| [**C ABI 参考**](docs/abi.zh-CN.md) | C / Rust / FFI 调用方 | `playback_acquire_api`、`PlaybackApiV1`、`PlaybackState`、`PlaybackRecord`、`PlaybackChannelDesc`、内存生命周期与二进制兼容性规则。 |
+
+- **可运行示例**：[examples/high_level/main.cpp](examples/high_level/main.cpp)（声明式与运行时接口综合示例）、[examples/tutorial/](examples/tutorial/)（Step 0–5 源码）、[examples/flashlight/](examples/flashlight/)（[Flashlight.hpp](examples/flashlight/Flashlight.hpp)、[main.cpp](examples/flashlight/main.cpp)）。
+- **项目文档**：[贡献指南](CONTRIBUTING.md)（架构设计、设计不变量、本地 MSVC/`clang-cl` 构建测试以及单头文件重新生成流程）与 [更新日志](CHANGELOG.md)（各版本发布说明与变更记录）。
 
 ## 许可证
 

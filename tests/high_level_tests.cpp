@@ -1540,15 +1540,17 @@ void testRenderMirror() {
     {
         constexpr uint64_t kIterations = 25000;
         RenderMirror<PodMirrorData> mirror;
+        std::atomic<bool> readerReady{false};
         std::atomic<bool> done{false};
         std::atomic<uint64_t> tearErrors{0};
         std::atomic<uint64_t> orderErrors{0};
         std::atomic<uint64_t> reads{0};
 
         std::thread reader([&] {
+            readerReady.store(true, std::memory_order_release);
             uint64_t prevA = 0;
             uint64_t prevVer = 0;
-            while (!done.load(std::memory_order_acquire)) {
+            do {
                 uint64_t const v = mirror.version();
                 if (v < prevVer) {
                     orderErrors.fetch_add(1, std::memory_order_relaxed);
@@ -1564,10 +1566,13 @@ void testRenderMirror() {
                     }
                     prevA = snap->a;
                 }
-            }
+            } while (!done.load(std::memory_order_acquire) || reads.load(std::memory_order_relaxed) == 0u);
         });
 
         std::thread writer([&] {
+            while (!readerReady.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
             for (uint64_t i = 1; i <= kIterations; ++i) {
                 mirror.publish(PodMirrorData{i, i * 2u, i * 3u});
             }
@@ -1588,15 +1593,17 @@ void testRenderMirror() {
     {
         constexpr uint64_t kIterations = 20000;
         RenderMirror<NonPodMirrorData> mirror;
+        std::atomic<bool> readerReady{false};
         std::atomic<bool> done{false};
         std::atomic<uint64_t> tearErrors{0};
         std::atomic<uint64_t> orderErrors{0};
         std::atomic<uint64_t> reads{0};
 
         std::thread reader([&] {
+            readerReady.store(true, std::memory_order_release);
             uint64_t prevA = 0;
             uint64_t prevVer = 0;
-            while (!done.load(std::memory_order_acquire)) {
+            do {
                 uint64_t const v = mirror.version();
                 if (v < prevVer) {
                     orderErrors.fetch_add(1, std::memory_order_relaxed);
@@ -1612,10 +1619,13 @@ void testRenderMirror() {
                     }
                     prevA = snap->a;
                 }
-            }
+            } while (!done.load(std::memory_order_acquire) || reads.load(std::memory_order_relaxed) == 0u);
         });
 
         std::thread writer([&] {
+            while (!readerReady.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
             for (uint64_t i = 1; i <= kIterations; ++i) {
                 mirror.publish(NonPodMirrorData{i, i * 2u, i * 3u, std::to_string(i)});
             }
@@ -1645,6 +1655,6 @@ int main() {
     testEffects();
     testRenderMirror();
 
-    std::printf("playback-sdk L2 tests: %d passed, %d failed\n", gPassed, gFailed);
+    std::printf("playback-sdk high-level tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
 }

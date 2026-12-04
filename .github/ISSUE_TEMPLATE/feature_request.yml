@@ -9,9 +9,9 @@ body:
       label: Target Layer
       description: Which layer would this change belong to?
       options:
-        - "L2 High-Level C++20 API (no ABI change)"
-        - "L1 Core Primitives / Serialization"
-        - "L0 C ABI Extension (requires Playback runtime change)"
+        - "Declarative & Runtime C++20 API (no ABI change)"
+        - "Core Channels / Serialization (playback.hpp)"
+        - "C ABI Extension (requires Playback runtime change)"
         - "Testing Harness (FakePlayback)"
         - "Documentation / Guides / Examples"
     validations:

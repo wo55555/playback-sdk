@@ -17,7 +17,7 @@ Playback 会自动录制服务端与客户端之间的游戏网络包，但以�
 3. **世界全局的客户端视觉覆盖**：例如客户端自定义天气滤镜、全局色彩分级、自定义雾效；
 4. **纯客户端主动触发的一次性特效**：例如本地触发的音效、冲击波粒子、击杀闪光。
 
-**核心思路**：通过 L2 层的 **`Schema<T>`** 声明数据结构（自动获得编解码、版本演进与子 tick 插值能力），再将状态绑定到 **`LocalVar<T>`**、**`ActorVar<T>`**、**`GlobalVar<T>`** 或 **`Effect<T>`**。录制时写入、回放时自动插值采样，并在 Playback 未安装时透明回退为实时值。
+**核心思路**：通过声明式同步接口中的 **`Schema<T>`** 声明数据结构（自动获得编解码、版本演进与子 tick 插值能力），再将状态绑定到 **`LocalVar<T>`**、**`ActorVar<T>`**、**`GlobalVar<T>`** 或 **`Effect<T>`**。录制时写入、回放时自动插值采样，并在 Playback 未安装时透明回退为实时值。
 
 > [!NOTE]
 > **线程安全**：`LocalVar<T>`、`ActorVar<T>`、`GlobalVar<T>` 与 `Effect<T>` 的构造函数均为**静态初始化安全**（可定义为全局/命名空间级静态变量），但其读写、采样与回调（`sync`、`sample`、`resolve`、`trigger`、`onReplayChange`、`onReset`）均**仅限客户端线程调用**。如需从渲染线程读取结果，请配合 [专题 4](04-render-thread-and-testing.zh-CN.md) 中的 `RenderMirror<T>`。
@@ -34,10 +34,10 @@ Playback 会自动录制服务端与客户端之间的游戏网络包，但以�
 | **`ActorVar<T>`** | 任意实体的每实体客户端状态（按 `actorId` 索引） | `T` 支持 `==` 时自动去重 | 自动下发分块基线 | 默认开启 | 实体发光颜色、客户端动画参数、NPC 状态指示 |
 | **`GlobalVar<T>`** | 世界全局的单一状态（内部绑定 `kGlobalActorId` = `0`） | `T` 支持 `==` 时自动去重 | 自动下发分块基线 | 默认开启 | 天气/滤镜覆盖、全局 Boss 阶段视觉、环境光参数 |
 | **`Effect<T>`** / **`Effect<void>`** | 瞬时发生的**一次性事件**（带负载或无负载） | 每次 `trigger()` 都记录 | 默认跳过追赶（`deliverCatchUp = false`） | 不适用 | 爆炸粒子、自定义音效、受击屏幕闪烁 |
-| **L1 逃生舱**：`StateChannel<T>` / `EventChannel<T>` | 需要手写位打包字节流、按任意 tick 历史区间检索，或通过 `.channel()` 直接访问底层通道 | 手动选择 `write` / `writeIfChanged` | 完全可控 | 手动调用 `sample()` | 高频紧凑二进制协议、多版本不兼容重构 |
+| **核心通道接口**：`StateChannel<T>` / `EventChannel<T>` | 需要手写位打包字节流、按任意 tick 历史区间检索，或通过 `.channel()` 直接访问底层通道 | 手动选择 `write` / `writeIfChanged` | 完全可控 | 手动调用 `sample()` | 高频紧凑二进制协议、多版本不兼容重构 |
 
 > [!TIP]
-> **通道命名规范**：建议采用 `modid:feature` 格式（例如 `"my_mod:flashlight"`、`"my_mod:slash_vfx"`），避免与其他 mod 冲突。每个 L2 原语都提供 `.channel()` 方法，随时可下沉到对应的 L1 `StateChannel<T>` / `EventChannel<T>`。
+> **通道命名规范**：建议采用 `modid:feature` 格式（例如 `"my_mod:flashlight"`、`"my_mod:slash_vfx"`），避免与其他 mod 冲突。每个声明式同步原语都提供 `.channel()` 方法，按需即可访问对应的底层 `StateChannel<T>` / `EventChannel<T>`。
 
 ---
 
@@ -270,11 +270,11 @@ void onGlobalFlashTriggered() {
 
 ---
 
-### 直观对比：L2 声明式 vs 手写 L1 通道
+### 直观对比：手动通道 vs 声明式同步
 
-下表展示了同一份 `FlashlightState`（含 v1->v2 迁移与帧间插值）在 L1 与 L2 中的代码量差异：
+下表展示了同一份 `FlashlightState`（含 v1 -> v2 迁移与帧间插值）在使用手动通道接口与声明式同步接口时的代码量差异：
 
-| 工作项 | 手写 L1（`playback.hpp`） | 声明式 L2（`schema.hpp` + `sync.hpp`） |
+| 工作项 | 手动通道接口（`playback.hpp`） | 声明式同步接口（`schema.hpp` + `sync.hpp`） |
 | --- | --- | --- |
 | 序列化 & 版本兼容 | 手写 `Codec<T>::write()` + `Codec<T>::read(r, out, version)`，逐字段判断 `if (version >= 2)` | 特化 `Schema<T>`，一行 `field(&T::x).since(2, fallback)` |
 | 录制去重与回放判定 | 手动调用 `writeIfChanged`，回放侧手动校验 `state()->isReplaying()` 与 `recordedPlayerRuntimeId` | `LocalVar<T>::sync()` + `resolve()` 一行闭环 |
@@ -299,6 +299,11 @@ void onGlobalFlashTriggered() {
 > **误区 3：用 `LocalVar<T>` 存其他玩家的状态**
 >
 > `LocalVar<T>::sample(actorId)` 在回放时会校验 `actorId == pb->recordedPlayerRuntimeId`，对其他实体一律返回 `std::nullopt`。如果你要同步多个实体各自的状态，请使用 `ActorVar<T>`。
+
+> [!NOTE]
+> **按需通过 `.channel()` 访问底层通道**
+>
+> 每个声明式同步原语（`LocalVar` / `ActorVar` / `GlobalVar` / `Effect`）都提供 `.channel()` 方法，返回底层对应的 `StateChannel<T>&` 或 `EventChannel<T>&`。当需要检查 `decodeErrors()`、查询 `range()` 或读取 `history()` 时，无需重写现有逻辑即可直接访问。
 
 ---
 

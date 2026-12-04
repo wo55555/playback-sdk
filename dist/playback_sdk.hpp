@@ -2035,7 +2035,7 @@ private:
 #include <utility>
 #include <vector>
 
-// Playback SDK L2: declarative Schema<T> serialization, built-in Codec<T> specializations,
+// Playback SDK declarative Schema<T> serialization, built-in Codec<T> specializations,
 // and Lerp<T> / blend() sub-tick interpolation.
 namespace playback::sdk {
 
@@ -2751,7 +2751,7 @@ inline T blend(T const& prev, T const& curr, float alpha) {
 #include <utility>
 #include <vector>
 
-// Playback SDK L2 runtime helpers (C++20):
+// Playback SDK runtime helpers (C++20):
 // - Policy queries (runMode, shouldRenderModHud, shouldPlayEffects, allowsPlayerInput,
 //   allowsCameraControl, viewActorId) are pure read-only, lock-free, and thread-safe.
 // - TimelineClock is per-consumer stateful with no shared globals, so any thread may own an instance.

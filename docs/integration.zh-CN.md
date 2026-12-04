@@ -1,14 +1,14 @@
 [English](integration.md) | 简体中文
 
-# 集成指南（V1）
+# 集成指南
 
-本文档是 V1 C++20 SDK 的完整参考（包含 L1 + L2 的 `dist/playback_sdk.hpp` / `include/playback/sdk/sdk.hpp`，以及 L1 核心 `include/playback/sdk/playback.hpp`），所有 C++ 类型均位于 `namespace playback::sdk`。
+本文档是 V1 C++20 SDK 的完整参考（包含完整 SDK 的 `dist/playback_sdk.hpp` / `include/playback/sdk/sdk.hpp`，以及核心通道接口 `include/playback/sdk/playback.hpp`），所有 C++ 类型均位于 `namespace playback::sdk`。
 
-如果是首次接入，推荐先浏览 [学习中心与专题指南](guides/README.zh-CN.md)（指南 01–04）和 [examples/high_level/main.cpp](../examples/high_level/main.cpp) 了解声明式 L2 工作流，或阅读 [分步教程](tutorial.zh-CN.md) 掌握底层 L1 原语。结合使用 L1 `StateChannel`（`writeIfChanged`）与 `EventChannel` 的完整示例见 [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp) 与 [examples/flashlight/main.cpp](../examples/flashlight/main.cpp)。
+如果是首次接入，推荐先浏览 [学习中心与专题指南](guides/README.zh-CN.md)（指南 01–04）和 [examples/high_level/main.cpp](../examples/high_level/main.cpp) 了解声明式与运行时工作流，或阅读 [分步教程](tutorial.zh-CN.md) 掌握底层核心通道原语。结合使用 `StateChannel`（`writeIfChanged`）与 `EventChannel` 的完整示例见 [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp) 与 [examples/flashlight/main.cpp](../examples/flashlight/main.cpp)。
 
 ## 引入方式与加载顺序
 
-直接将 `dist/playback_sdk.hpp` 复制到你的 mod 源码目录（或通过 xmake 包引入）。`dist/playback_sdk.hpp` 由 `include/playback/sdk/abi.h`、`playback.hpp`、`schema.hpp`、`runtime.hpp`、`sync.hpp` 与 `sdk.hpp` 生成（完整包含 L0、L1、L2），C++ mod 只需这一个头文件，也无需链接 Playback。
+直接将 `dist/playback_sdk.hpp` 复制到你的 mod 源码目录（或通过 xmake 包引入）。`dist/playback_sdk.hpp` 由 `include/playback/sdk/abi.h`、`playback.hpp`、`schema.hpp`、`runtime.hpp`、`sync.hpp` 与 `sdk.hpp` 生成（完整包含 V1 C ABI、核心通道接口与声明式和运行时接口），C++ mod 只需这一个头文件，也无需链接 Playback。
 
 建议在 mod 的 LeviLamina `manifest.json` 中把 Playback 声明为可选依赖，这样玩家安装了 Playback 时它会先于你的 mod 加载，未安装时你的 mod 依然能正常启动：
 
@@ -21,15 +21,15 @@
 | API 类别 | 线程安全性 | 是否触发注册？ | 说明 |
 | --- | --- | --- | --- |
 | `available()`、`state()`、`isRecording()`、`isReplaying()`、`isCatchingUp()` | **无锁且线程安全**（任意线程） | **否**（纯只读） | 可安全在渲染线程、后台线程或客户端 tick 中调用 |
-| L2 策略查询（`runMode()`、`shouldRenderModHud()`、`shouldPlayEffects()`、`allowsPlayerInput()`、`allowsCameraControl()`、`viewActorId()`） | **无锁且线程安全**（任意线程） | **否**（纯只读） | 基于 `state()` 构建；未安装 Playback 时返回安全的实时默认值 |
+| 运行时策略查询（`runMode()`、`shouldRenderModHud()`、`shouldPlayEffects()`、`allowsPlayerInput()`、`allowsCameraControl()`、`viewActorId()`） | **无锁且线程安全**（任意线程） | **否**（纯只读） | 基于 `state()` 构建；未安装 Playback 时返回安全的实时默认值 |
 | `RenderMirror<T>::load()`、`tryLoad()`、`hasValue()`、`version()` | **线程安全**（`kLockFree` 为真时使用无锁 seqlock，否则互斥锁） | **否** | 可安全在渲染线程或后台线程读取 |
 | `TimelineClock::advance()`、`TimelineClock::reset()` | **单消费者 / 任意线程** | **否** | 不持有任何共享全局状态；每个消费者或线程可独立拥有实例 |
 | `tick()`、`observeSession()` | **仅限客户端线程** | `tick()` 会调用 `registerPendingChannels()` | `observeSession()` 仅注册节点；由 `tick()` 驱动通道注册与生命周期回调 |
 | `registerPendingChannels()`、`channel.ensureRegistered()`、`channel.unregister()` | **仅限客户端线程** | 是（`unregister()` 为注销） | 禁止在后台线程或渲染线程调用 |
-| `write()`、`writeIfChanged()`、`resetWriteCache()` 及 L2 `LocalVar`/`ActorVar`/`GlobalVar`/`Effect`（`sync()`、`sample()`、`resolve()`、`trigger()`、`recordOnly()`） | **仅限客户端线程** | 是（`sync`/`sample`/`resolve`/`trigger`/`write*`） | 底层依赖非线程同步的客户端线程通道存储 |
+| `write()`、`writeIfChanged()`、`resetWriteCache()` 及 `LocalVar`/`ActorVar`/`GlobalVar`/`Effect`（`sync()`、`sample()`、`resolve()`、`trigger()`、`recordOnly()`） | **仅限客户端线程** | 是（`sync`/`sample`/`resolve`/`trigger`/`write*`） | 底层依赖非线程同步的客户端线程通道存储 |
 | `RenderMirror<T>::publish()`、`clear()` | **仅限客户端线程**（写入端） | **否** | 在客户端线程解析后发布快照，供渲染或后台线程读取 |
 | 通道查询（`latest()`、`latestAt()`、`sample()`、`range()`、`hasRecords()`、`history()`、`hasHistory()` 等） | **仅限客户端线程** | 是 | 通道内部存储无锁，由客户端线程更新 |
-| Playback 与 L2 回调（`onRecord`、`onEvent`、`onReset`、`onReplayChange`、`Effect` 处理器、`SessionCallbacks`） | **在客户端线程触发** | — | L1 回调内抛出的异常会被 SDK 捕获并计入 `callbackErrors()` |
+| 通道与生命周期回调（`onRecord`、`onEvent`、`onReset`、`onReplayChange`、`Effect` 处理器、`SessionCallbacks`） | **在客户端线程触发** | — | 通道回调内抛出的异常会被 SDK 捕获并计入 `callbackErrors()` |
 
 > **重要提示**：由于 `state()`、`available()`、`isRecording()`、`isReplaying()` 和 `isCatchingUp()` 是纯只读查询，调用它们**不会**触发任何通道注册。
 
@@ -256,9 +256,9 @@ void testStateAndChunkSeek() {
 | `StateChannel<T>` | `writeIfChanged([actor,] value)`、`resetWriteCache()`、`setOnRecord(cb)`、`clearRecords()`、`hasAnyRecords()`、`hasRecords(actor)`、`latest(actor)` / `latestGlobal()`、`latestAt(actor, tick)` / `latestGlobalAt(tick)`、`sample(actor, t)` / `sampleGlobal(t)`、`range(actor, fromTick, toTick)` |
 | `EventChannel<T>` | `setOnEvent(cb)`、`setDeliverCatchUp(bool)` / `deliverCatchUp()`、`setRetainHistory(bool)` / `retainHistory()`、`clearHistory()`、`hasAnyHistory()`、`hasHistory(actor)`、`history(actor)` / `globalHistory()` |
 
-## 高级 L2 API 速查表
+## 声明式与运行时 API 速查表
 
-L2 头文件（`include/playback/sdk/schema.hpp`、`runtime.hpp`、`sync.hpp`，已聚合在 `sdk.hpp` 与 `dist/playback_sdk.hpp` 中）直接构建在 L1 之上，提供声明式序列化、策略查询、时间轴与会话工具、同步变量和跨线程快照。关于专题讲解（指南 01–04）与完整示例，请参阅 [学习中心](guides/README.zh-CN.md)、[专题指南 3：声明式状态同步与一次性效果](guides/03-sync-state-and-effects.zh-CN.md) 与 [examples/high_level/main.cpp](../examples/high_level/main.cpp)。
+声明式与运行时头文件（`include/playback/sdk/schema.hpp`、`runtime.hpp`、`sync.hpp`，已聚合在 `sdk.hpp` 与 `dist/playback_sdk.hpp` 中）直接构建在核心通道接口（`playback.hpp`）之上，提供声明式序列化、策略查询、时间轴与会话工具、同步变量和跨线程快照。关于专题讲解（指南 01–04）与完整示例，请参阅 [学习中心](guides/README.zh-CN.md)、[专题指南 3：声明式状态同步与一次性效果](guides/03-sync-state-and-effects.zh-CN.md) 与 [examples/high_level/main.cpp](../examples/high_level/main.cpp)。
 
 ### 策略与运行环境查询（`runtime.hpp`）
 

@@ -41,7 +41,7 @@ struct Lerp<tactical::Light> {
 
 } // namespace playback::sdk
 
-// 2. Tactical Flashlight & HUD/Cape Animation Mod (L2 Primitives)
+// 2. Tactical Flashlight & HUD/Cape Animation Mod (Declarative & Runtime API)
 namespace tactical {
 
 namespace sdk = playback::sdk;

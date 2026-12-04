@@ -31,8 +31,8 @@ jobs:
       - name: Tests
         run: xmake run playback-sdk-tests
 
-      - name: L2 tests
-        run: xmake run playback-sdk-l2-tests
+      - name: High-level API tests
+        run: xmake run playback-sdk-high-level-tests
 
       - name: Dist standalone test
         run: xmake run playback-sdk-dist-test

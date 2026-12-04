@@ -15,9 +15,9 @@ body:
       label: Component / Layer
       description: Which layer or component is affected?
       options:
-        - "L0 C ABI (abi.h)"
-        - "L1 Core Channels (playback.hpp)"
-        - "L2 High-Level SDK (schema / runtime / sync)"
+        - "C ABI (abi.h)"
+        - "Core Channels (playback.hpp)"
+        - "Declarative & Runtime API (schema / runtime / sync)"
         - "Single-Header Distribution (dist/playback_sdk.hpp)"
         - "Testing Harness (testing.hpp)"
         - "Build / xmake Package"

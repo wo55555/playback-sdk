@@ -20,35 +20,35 @@ Find the row that best matches your mod and jump straight to the right guide:
 | **Client-only local player state** (flashlight, zoom state, emote, client toggle) | Record local state and replay it on the recorded player with sub-tick interpolation | [Guide 3: Sync State & Effects](03-sync-state-and-effects.md) | `Schema<T>` + `LocalVar<T>` |
 | **Per-actor or world-global client visuals** (custom shaders, weather, actor glows) | Record per-actor or global state, or trigger one-shot client effects without server packets | [Guide 3: Sync State & Effects](03-sync-state-and-effects.md) | `ActorVar<T>`, `GlobalVar<T>`, or `Effect<T>` |
 | **Render-thread / GPU hook mod** | Read resolved replay state safely from a render or worker thread without data races | [Guide 4: Render Thread & Testing](04-render-thread-and-testing.md) | `RenderMirror<T>` (`publish()` -> `tryLoad()`) |
-| **C / Rust / FFI consumer** | Talk directly to `playback_acquire_api` over the stable C ABI | [ABI Reference](../abi.md) | `include/playback/sdk/abi.h` |
+| **C / Rust / FFI consumer** | Talk directly to `playback_acquire_api` over the stable C ABI | [C ABI Reference](../abi.md) | `include/playback/sdk/abi.h` |
 
-## SDK architecture
+## SDK Components
 
-Playback SDK is organized into three clean layers. C++20 mods can either vendor the single generated header (`dist/playback_sdk.hpp`) or include modular headers from `include/playback/sdk/`.
+Playback SDK is organized into focused, header-only C++20 components built on top of a stable V1 C ABI. You can vendor the single generated header (`dist/playback_sdk.hpp`) or include modular headers from `include/playback/sdk/`.
 
 ```text
 +-------------------------------------------------------------------------+
-|                    dist/playback_sdk.hpp  (Single Header)               |
-|             (or #include <playback/sdk/sdk.hpp> for modular use)        |
+|  Single Header (dist/playback_sdk.hpp)                                  |
+|  or Modular Umbrella (include/playback/sdk/sdk.hpp)                     |
 +-------------------------------------------------------------------------+
-| L2  High-Level Ergonomics (C++20, namespace playback::sdk)              |
-|     - schema.hpp   : Schema<T>, field(), built-in Codec<T>, blend()     |
-|     - runtime.hpp  : RunMode, policy helpers, TimelineClock,            |
-|                      SessionTracker, observeSession(), tick()           |
-|     - sync.hpp     : LocalVar<T>, ActorVar<T>, GlobalVar<T>,            |
-|                      Effect<T>, RenderMirror<T>                         |
+|  Declarative Sync & Runtime Helpers (C++20, namespace playback::sdk)    |
+|  - runtime.hpp : RunMode, policy helpers, TimelineClock,                |
+|                  SessionTracker, observeSession(), tick()               |
+|  - schema.hpp  : Schema<T>, field(), built-in Codec<T>, Lerp<T>, blend()|
+|  - sync.hpp    : LocalVar<T>, ActorVar<T>, GlobalVar<T>,                |
+|                  Effect<T>, RenderMirror<T>                             |
 +-------------------------------------------------------------------------+
-| L1  Core C++20 SDK (include/playback/sdk/playback.hpp)                  |
-|     - State, available(), state(), isRecording(), isReplaying(),        |
-|       isCatchingUp(), registerPendingChannels()                         |
-|     - StateChannel<T>, EventChannel<T>, Codec<T>, Writer, Reader        |
+|  Core Channel API (include/playback/sdk/playback.hpp)                   |
+|  - State, available(), state(), isRecording(), isReplaying(),           |
+|    isCatchingUp(), registerPendingChannels()                            |
+|  - StateChannel<T>, EventChannel<T>, Codec<T>, Writer, Reader           |
 +-------------------------------------------------------------------------+
-| L0  Stable C ABI (include/playback/sdk/abi.h)                           |
-|     - PlaybackApiV1, PlaybackState, PlaybackChannelDesc, PlaybackRecord |
-|     - Runtime discovery via playback.dll / libplayback.so               |
+|  Stable V1 C ABI (include/playback/sdk/abi.h)                           |
+|  - PlaybackApiV1, PlaybackState, PlaybackChannelDesc, PlaybackRecord    |
+|  - Dynamic runtime discovery via playback.dll / libplayback.so          |
 +-------------------------------------------------------------------------+
-| Offline Test Harness (include/playback/sdk/testing.hpp)                 |
-|     - FakePlayback (in-process RAII mock, no Minecraft launch needed)   |
+|  Offline Test Harness (include/playback/sdk/testing.hpp)                |
+|  - FakePlayback (in-process RAII mock, no Minecraft launch needed)      |
 +-------------------------------------------------------------------------+
 ```
 
@@ -68,7 +68,7 @@ Work through the four guides in order, or jump to the topic you need:
 
 ## Additional resources
 
-- **Hands-on Codelab (L1 step-by-step):** [Step-by-Step Tutorial](../tutorial.md) — builds a complete flashlight mod from `step0` to `step5` with runnable xmake targets.
-- **L2 End-to-End Example:** [examples/high_level/main.cpp](../../examples/high_level/main.cpp) — complete high-level mod example combining gating, `TimelineClock`, `Schema<T>`, `LocalVar<T>`, `Effect<T>`, and `RenderMirror<T>`.
-- **L2 Test Suite:** [tests/l2_tests.cpp](../../tests/l2_tests.cpp) — comprehensive `FakePlayback` test cases for every L2 helper.
-- **API & ABI References:** [Integration Reference (V1)](../integration.md) · [C ABI Reference](../abi.md).
+- **Hands-on Codelab (Core Channel API walkthrough):** [Step-by-Step Tutorial](../tutorial.md) — builds a complete flashlight mod from `step0` to `step5` with runnable xmake targets.
+- **End-to-End Declarative Example:** [examples/high_level/main.cpp](../../examples/high_level/main.cpp) — complete mod example combining gating, `TimelineClock`, `Schema<T>`, `LocalVar<T>`, `Effect<T>`, and `RenderMirror<T>`.
+- **Declarative & Runtime Test Suite:** [tests/high_level_tests.cpp](../../tests/high_level_tests.cpp) — comprehensive `FakePlayback` test cases for every declarative and runtime helper.
+- **API & ABI References:** [Integration Guide](../integration.md) · [C ABI Reference](../abi.md).

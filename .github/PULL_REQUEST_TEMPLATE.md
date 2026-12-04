@@ -8,9 +8,9 @@
 
 ## Change Scope
 
-- [ ] L0 C ABI (`include/playback/sdk/abi.h`)
-- [ ] L1 Core (`include/playback/sdk/playback.hpp`)
-- [ ] L2 High-Level SDK (`include/playback/sdk/{schema,runtime,sync,sdk}.hpp`)
+- [ ] C ABI (`include/playback/sdk/abi.h`)
+- [ ] Core Channels (`include/playback/sdk/playback.hpp`)
+- [ ] Declarative & Runtime API (`include/playback/sdk/{schema,runtime,sync,sdk}.hpp`)
 - [ ] Single-header distribution (`dist/playback_sdk.hpp`)
 - [ ] Testing harness / unit tests (`include/playback/sdk/testing.hpp`, `tests/`)
 - [ ] Examples / tutorials (`examples/`)
@@ -22,7 +22,7 @@
 > [!IMPORTANT]
 > - `include/playback/sdk/abi.h` (V1) is **frozen** and must remain byte-synced with Playback. Do not reorder, resize, or remove existing structs, enum values, or function-table slots.
 > - `playback-sdk` must remain **header-only C++20** with **zero Minecraft Bedrock or LeviLamina headers**.
-> - Existing L1 APIs (`State`, `Writer`, `Reader`, `Codec`, `StateChannel`, `EventChannel`) must remain backwards-compatible.
+> - Existing Core Channel APIs (`State`, `Writer`, `Reader`, `Codec`, `StateChannel`, `EventChannel`) must remain backwards-compatible.
 
 - Describe any ABI, wire-format, or public API surface impact (or write "None"):
 

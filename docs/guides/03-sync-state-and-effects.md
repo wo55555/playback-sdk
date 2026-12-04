@@ -7,7 +7,7 @@ English | [简体中文](03-sync-state-and-effects.zh-CN.md)
 | **Intermediate** | **15 minutes** | [Guide 2: Timeline & Lifecycle](02-timeline-and-lifecycle.md) |
 
 **What you'll learn**
-- How to pick between `LocalVar<T>`, `ActorVar<T>`, `GlobalVar<T>`, `Effect<T>`, and L1 channels.
+- How to pick between `LocalVar<T>`, `ActorVar<T>`, `GlobalVar<T>`, `Effect<T>`, and Core Channels (`StateChannel<T>` / `EventChannel<T>`).
 - How to declare binary serialization, schema evolution (`.since()`), and sub-tick interpolation (`.lerp()`, `.lerpAngleDeg()`) in one `Schema<T>` block.
 - How to sync live values with automatic deduplication and resolve interpolated replay values in one call.
 - How to handle edge-triggered replay callbacks (`onReplayChange`) vs standalone one-shot `Effect<T>` / `Effect<void>`.
@@ -24,10 +24,10 @@ Use this decision table whenever your mod has **client-only state or effects** t
 | `ActorVar<T>` | Any actor (`actorId`) | Persistent state (chunk baselines + interpolation) | Per-actor client-computed glow, custom cape state, client-side wings |
 | `GlobalVar<T>` | World-global (`kGlobalActorId = 0`) | Persistent state (chunk baselines + interpolation) | Custom shader preset, client weather override, cinematic fog/tint |
 | `Effect<T>` / `Effect<void>` | Actor or global (`trigger` / `triggerGlobal`) | One-shot event (never snapshotted; catch-up skipped by default) | Click sound, muzzle flash, shockwave particle burst, screen shake |
-| L1 `StateChannel<T>` / `EventChannel<T>` | Any actor / global | Low-level timeline store (`range()`, `latestAt()`, custom raw `Codec`) | Custom multi-sample queries, custom splines, or full control over `Sample<T>` |
+| Core Channels: `StateChannel<T>` / `EventChannel<T>` | Any actor / global | Low-level timeline store (`range()`, `latestAt()`, custom raw `Codec`) | Custom multi-sample queries, custom splines, or full control over `Sample<T>` |
 
 > [!NOTE]
-> **Thread safety:** All L2 sync variables (`LocalVar`, `ActorVar`, `GlobalVar`, `Effect`) run on the **client thread only**, matching their underlying L1 channels. To read resolved values on a render thread, bridge them with `RenderMirror<T>` in [Guide 4](04-render-thread-and-testing.md).
+> **Thread safety:** All declarative sync primitives (`LocalVar`, `ActorVar`, `GlobalVar`, `Effect`) run on the **client thread only**, matching their underlying core channels. To read resolved values on a render thread, bridge them with `RenderMirror<T>` in [Guide 4](04-render-thread-and-testing.md).
 
 ---
 
@@ -230,12 +230,12 @@ void onWorldBellRang() {
 
 ---
 
-## Before & after: L1 manual code vs L2 declarative code
+## Before & after: Manual channels vs Declarative sync
 
-Comparing the same versioned, interpolated local state in L1 vs L2:
+Comparing the same versioned, interpolated local state using manual Core Channels (`playback.hpp`) versus the Declarative Sync API (`schema.hpp` + `sync.hpp`):
 
 <details>
-<summary><b>Before (L1 manual Codec + StateChannel + sample() + interpolation)</b></summary>
+<summary><b>Before (Manual Codec + StateChannel + sample() + interpolation)</b></summary>
 
 ```cpp
 template <>
@@ -273,7 +273,7 @@ LightState resolveLight(int64_t actorId, LightState const& live, float alpha) {
 
 </details>
 
-**After (L2 `Schema<T>` + `LocalVar<T>`):**
+**After (Declarative `Schema<T>` + `LocalVar<T>`):**
 
 ```cpp
 template <>
@@ -306,8 +306,8 @@ LightState resolveLight(int64_t actorId, LightState const& live, float alpha) {
 > If a replay starts before your mod ever calls `sync()` or `sample()`, a callback-only `Effect` or `onReplayChange` won't be registered until `pb::tick()` (or `ensureRegistered()`) runs on the client thread.
 
 > [!NOTE]
-> **Using L1 escape hatches when needed.**
-> Every L2 variable exposes `.channel()` returning the underlying `StateChannel<T>&` or `EventChannel<T>&`, so you can always inspect `decodeErrors()`, `range()`, or `history()` without rewriting your mod.
+> **Dropping down to `.channel()` when needed.**
+> Every declarative sync variable exposes `.channel()` returning the underlying `StateChannel<T>&` or `EventChannel<T>&`, so you can always inspect `decodeErrors()`, `range()`, or `history()` without rewriting your mod.
 
 ---
 

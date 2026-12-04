@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-// Playback SDK L2 runtime helpers (C++20):
+// Playback SDK runtime helpers (C++20):
 // - Policy queries (runMode, shouldRenderModHud, shouldPlayEffects, allowsPlayerInput,
 //   allowsCameraControl, viewActorId) are pure read-only, lock-free, and thread-safe.
 // - TimelineClock is per-consumer stateful with no shared globals, so any thread may own an instance.

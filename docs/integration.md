@@ -1,14 +1,14 @@
 English | [简体中文](integration.zh-CN.md)
 
-# Integration Guide (V1)
+# Integration Guide
 
-This reference covers the V1 C++20 SDK (`dist/playback_sdk.hpp` or `include/playback/sdk/sdk.hpp` for L1 + L2, and `include/playback/sdk/playback.hpp` for L1 core). All C++ types live in `namespace playback::sdk`.
+This reference covers the V1 C++20 SDK (`dist/playback_sdk.hpp` or `include/playback/sdk/sdk.hpp` for the full SDK, and `include/playback/sdk/playback.hpp` for the Core Channel API). All C++ types live in `namespace playback::sdk`.
 
-If you are starting from scratch, check the [Learning Hub & Topic Guides](guides/README.md) (Guides 01–04) and [examples/high_level/main.cpp](../examples/high_level/main.cpp) for the declarative L2 workflow, or read the [Step-by-Step Tutorial](tutorial.md) to learn the L1 primitives underneath. For a combined L1 `StateChannel` + `EventChannel` write-on-change example, see [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp) and [examples/flashlight/main.cpp](../examples/flashlight/main.cpp).
+If you are starting from scratch, check the [Learning Hub & Topic Guides](guides/README.md) (Guides 01–04) and [examples/high_level/main.cpp](../examples/high_level/main.cpp) for the Declarative & Runtime API workflow, or read the [Step-by-Step Tutorial](tutorial.md) to learn the Core Channel primitives underneath. For a combined `StateChannel` + `EventChannel` write-on-change example, see [examples/flashlight/Flashlight.hpp](../examples/flashlight/Flashlight.hpp) and [examples/flashlight/main.cpp](../examples/flashlight/main.cpp).
 
 ## Vendoring and Dependencies
 
-Copy `dist/playback_sdk.hpp` into your mod's source tree (or use the xmake package). `dist/playback_sdk.hpp` is generated from `include/playback/sdk/abi.h`, `playback.hpp`, `schema.hpp`, `runtime.hpp`, `sync.hpp`, and `sdk.hpp` (including L0, L1, and L2), so C++ mods need only one file and link nothing against Playback.
+Copy `dist/playback_sdk.hpp` into your mod's source tree (or use the xmake package). `dist/playback_sdk.hpp` is generated from `include/playback/sdk/abi.h`, `playback.hpp`, `schema.hpp`, `runtime.hpp`, `sync.hpp`, and `sdk.hpp` (bundling the V1 C ABI, Core Channels, and the Declarative & Runtime API), so C++ mods need only one file and link nothing against Playback.
 
 Declare Playback as an optional dependency in your mod's LeviLamina `manifest.json` so Playback loads first when installed while your mod still loads when Playback is absent:
 
@@ -21,15 +21,15 @@ Declare Playback as an optional dependency in your mod's LeviLamina `manifest.js
 | API Category | Thread Safety | Triggers Registration? | Notes |
 | --- | --- | --- | --- |
 | `available()`, `state()`, `isRecording()`, `isReplaying()`, `isCatchingUp()` | **Lock-free & thread-safe** (any thread) | **No** (pure read-only) | Safe from render threads, background threads, or client ticks |
-| L2 policy queries (`runMode()`, `shouldRenderModHud()`, `shouldPlayEffects()`, `allowsPlayerInput()`, `allowsCameraControl()`, `viewActorId()`) | **Lock-free & thread-safe** (any thread) | **No** (pure read-only) | Built on `state()`; return safe live defaults when Playback is absent |
+| Runtime policy queries (`runMode()`, `shouldRenderModHud()`, `shouldPlayEffects()`, `allowsPlayerInput()`, `allowsCameraControl()`, `viewActorId()`) | **Lock-free & thread-safe** (any thread) | **No** (pure read-only) | Built on `state()`; return safe live defaults when Playback is absent |
 | `RenderMirror<T>::load()`, `tryLoad()`, `hasValue()`, `version()` | **Thread-safe** (lock-free seqlock when `kLockFree` is true, else mutex) | **No** | Safe to read from render or background threads |
 | `TimelineClock::advance()`, `TimelineClock::reset()` | **Per-consumer / any thread** | **No** | Holds no shared globals; each consumer or thread owns its own instance |
 | `tick()`, `observeSession()` | **Client thread only** | `tick()` calls `registerPendingChannels()` | `observeSession()` only registers a callback node; `tick()` drives registration and callbacks |
 | `registerPendingChannels()`, `channel.ensureRegistered()`, `channel.unregister()` | **Client thread only** | Yes (`unregister()` unregisters) | Never call from background or render threads |
-| `write()`, `writeIfChanged()`, `resetWriteCache()`, L2 `LocalVar`/`ActorVar`/`GlobalVar`/`Effect` (`sync()`, `sample()`, `resolve()`, `trigger()`, `recordOnly()`) | **Client thread only** | Yes (`sync`/`sample`/`resolve`/`trigger`/`write*`) | Built on unsynchronized client-thread channel stores |
+| `write()`, `writeIfChanged()`, `resetWriteCache()`, `LocalVar`/`ActorVar`/`GlobalVar`/`Effect` (`sync()`, `sample()`, `resolve()`, `trigger()`, `recordOnly()`) | **Client thread only** | Yes (`sync`/`sample`/`resolve`/`trigger`/`write*`) | Built on unsynchronized client-thread channel stores |
 | `RenderMirror<T>::publish()`, `clear()` | **Client thread only** (writer) | **No** | Publish resolved snapshots on the client thread for render/background readers |
 | Channel queries (`latest()`, `latestAt()`, `sample()`, `range()`, `hasRecords()`, `history()`, `hasHistory()`, etc.) | **Client thread only** | Yes | Channel stores are unsynchronized and mutated on the client thread |
-| Playback & L2 callbacks (`onRecord`, `onEvent`, `onReset`, `onReplayChange`, `Effect` handler, `SessionCallbacks`) | **Invoked on client thread** | — | L1 callback exceptions are caught by the SDK and counted in `callbackErrors()` |
+| Channel & lifecycle callbacks (`onRecord`, `onEvent`, `onReset`, `onReplayChange`, `Effect` handler, `SessionCallbacks`) | **Invoked on client thread** | — | Channel callback exceptions are caught by the SDK and counted in `callbackErrors()` |
 
 > **Important:** Because `state()`, `available()`, `isRecording()`, `isReplaying()`, and `isCatchingUp()` are pure read-only, calling them **does not** register any channels.
 
@@ -256,9 +256,9 @@ Key `FakePlayback` controls:
 | `StateChannel<T>` | `writeIfChanged([actor,] value)`, `resetWriteCache()`, `setOnRecord(cb)`, `clearRecords()`, `hasAnyRecords()`, `hasRecords(actor)`, `latest(actor)` / `latestGlobal()`, `latestAt(actor, tick)` / `latestGlobalAt(tick)`, `sample(actor, t)` / `sampleGlobal(t)`, `range(actor, fromTick, toTick)` |
 | `EventChannel<T>` | `setOnEvent(cb)`, `setDeliverCatchUp(bool)` / `deliverCatchUp()`, `setRetainHistory(bool)` / `retainHistory()`, `clearHistory()`, `hasAnyHistory()`, `hasHistory(actor)`, `history(actor)` / `globalHistory()` |
 
-## High-Level L2 API Reference
+## Declarative & Runtime API Reference
 
-The L2 headers (`include/playback/sdk/schema.hpp`, `runtime.hpp`, `sync.hpp`, bundled in `sdk.hpp` and `dist/playback_sdk.hpp`) layer declarative serialization, policy helpers, timeline/session utilities, synced variables, and cross-thread snapshots directly on top of L1. For guided walkthroughs (Guides 01–04) and an end-to-end sample, see the [Learning Hub](guides/README.md), [Guide 3: Declarative State Sync & One-Shot Effects](guides/03-sync-state-and-effects.md), and [examples/high_level/main.cpp](../examples/high_level/main.cpp).
+The declarative & runtime headers (`include/playback/sdk/schema.hpp`, `runtime.hpp`, `sync.hpp`, bundled in `sdk.hpp` and `dist/playback_sdk.hpp`) build declarative serialization, policy helpers, timeline/session utilities, synced variables, and cross-thread snapshots directly on top of the Core Channel API (`playback.hpp`). For guided walkthroughs (Guides 01–04) and an end-to-end sample, see the [Learning Hub](guides/README.md), [Guide 3: Declarative State Sync & One-Shot Effects](guides/03-sync-state-and-effects.md), and [examples/high_level/main.cpp](../examples/high_level/main.cpp).
 
 ### Policy & Environment (`runtime.hpp`)
 

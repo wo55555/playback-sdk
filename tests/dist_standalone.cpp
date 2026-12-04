@@ -185,7 +185,7 @@ int main() {
         return 1;
     }
 
-    // --- L2 standalone verification ---
+    // --- Declarative & runtime API standalone verification ---
     {
         // Schema<T> + Codec<T> round-trip and v1 -> v2 migration.
         L2Beam v2In{true, 0.75f, 350.0f, "cyan"};
@@ -194,7 +194,7 @@ int main() {
         Reader r2(w2.view());
         L2Beam v2Out{};
         if (!w2.ok() || !Codec<L2Beam>::read(r2, v2Out, 2u) || !r2.done() || v2Out != v2In) {
-            std::fprintf(stderr, "FAIL: L2 Schema v2 round-trip failed\n");
+            std::fprintf(stderr, "FAIL: Schema v2 round-trip failed\n");
             return 1;
         }
 
@@ -207,7 +207,7 @@ int main() {
         if (!Codec<L2Beam>::read(r1, v1Migrated, 1u) || !r1.done() || !v1Migrated.on
             || std::fabs(v1Migrated.brightness - 0.5f) > 1e-5f || std::fabs(v1Migrated.yawDeg - 10.0f) > 1e-5f
             || v1Migrated.color != "warm") {
-            std::fprintf(stderr, "FAIL: L2 Schema v1->v2 migration failed\n");
+            std::fprintf(stderr, "FAIL: Schema v1->v2 migration failed\n");
             return 1;
         }
 
@@ -217,14 +217,14 @@ int main() {
         L2Beam bMid = blend(bPrev, bCurr, 0.5f);
         if (!bMid.on || std::fabs(bMid.brightness - 0.5f) > 1e-4f
             || (std::fabs(bMid.yawDeg - 360.0f) > 1e-4f && std::fabs(bMid.yawDeg) > 1e-4f) || bMid.color != "b") {
-            std::fprintf(stderr, "FAIL: L2 blend() failed\n");
+            std::fprintf(stderr, "FAIL: blend() failed\n");
             return 1;
         }
 
         // Policy queries without Playback and with synthetic State.
         if (runMode() != RunMode::Live || !shouldRenderModHud() || !shouldPlayEffects() || !allowsPlayerInput()
             || !allowsCameraControl() || viewActorId(42) != 42) {
-            std::fprintf(stderr, "FAIL: L2 default policy queries failed\n");
+            std::fprintf(stderr, "FAIL: default policy queries failed\n");
             return 1;
         }
         State repState{};
@@ -233,7 +233,7 @@ int main() {
         repState.followedActorRuntimeId = 99;
         if (runMode(repState) != RunMode::Replay || shouldRenderModHud(repState) || shouldPlayEffects(repState)
             || allowsPlayerInput(repState) || allowsCameraControl(repState) || viewActorId(repState, 42) != 99) {
-            std::fprintf(stderr, "FAIL: L2 synthetic state policy queries failed\n");
+            std::fprintf(stderr, "FAIL: synthetic state policy queries failed\n");
             return 1;
         }
 
@@ -241,14 +241,14 @@ int main() {
         TimelineClock clock;
         ClockStep step1 = clock.advance(0.0f, 0.02f);
         if (step1.inReplay || step1.jumped || std::fabs(step1.dtSeconds - 0.02f) > 1e-5f) {
-            std::fprintf(stderr, "FAIL: L2 TimelineClock live step failed\n");
+            std::fprintf(stderr, "FAIL: TimelineClock live step failed\n");
             return 1;
         }
         repState.flags = PLAYBACK_STATE_REPLAY_ACTIVE;
         repState.currentTick = 40;
         ClockStep step2 = clock.advance(repState, 0.5f, 0.02f);
         if (!step2.inReplay || !step2.jumped || std::fabs(step2.tick - 40.5) > 1e-6) {
-            std::fprintf(stderr, "FAIL: L2 TimelineClock replay enter failed\n");
+            std::fprintf(stderr, "FAIL: TimelineClock replay enter failed\n");
             return 1;
         }
 
@@ -259,13 +259,13 @@ int main() {
         trCbs.onReplayEnter = [&] { enteredReplay = true; };
         tracker.update(repState, trCbs);
         if (!enteredReplay || tracker.lastRunMode() != RunMode::Replay) {
-            std::fprintf(stderr, "FAIL: L2 SessionTracker failed\n");
+            std::fprintf(stderr, "FAIL: SessionTracker failed\n");
             return 1;
         }
         auto sub = observeSession(SessionCallbacks{});
         tick();
         if (!sub.active()) {
-            std::fprintf(stderr, "FAIL: L2 observeSession/tick failed\n");
+            std::fprintf(stderr, "FAIL: observeSession/tick failed\n");
             return 1;
         }
         sub.unsubscribe();
@@ -277,7 +277,7 @@ int main() {
         if (localVar.sync(1, v2In) || localVar.resolve(1, v2In) != v2In || localVar.resolveLocal(v2In) != v2In
             || actorVar.sync(1, v2In) || actorVar.resolve(1, v2In) != v2In
             || globalVar.sync(v2In) || globalVar.resolve(v2In) != v2In) {
-            std::fprintf(stderr, "FAIL: L2 Var smoke tests failed\n");
+            std::fprintf(stderr, "FAIL: Var smoke tests failed\n");
             return 1;
         }
 
@@ -293,7 +293,7 @@ int main() {
         if (typedFx.trigger(1, L2EffectPayload{3, "ok"}) || typedFx.recordOnly(1, L2EffectPayload{3, "ok"})
             || voidFx.trigger(1) || voidFx.triggerGlobal() || voidFx.recordOnly(1) || voidFx.recordOnlyGlobal()
             || typedHits != 1 || voidHits != 2) {
-            std::fprintf(stderr, "FAIL: L2 Effect smoke tests failed\n");
+            std::fprintf(stderr, "FAIL: Effect smoke tests failed\n");
             return 1;
         }
 
@@ -304,7 +304,7 @@ int main() {
         namedMirror.publish(L2NamedSnapshot{9, "ok"});
         if (!podMirror.hasValue() || podMirror.version() != 1u || podMirror.load() != L2PodSnapshot{7, 3.5f}
             || !namedMirror.hasValue() || namedMirror.version() != 1u || namedMirror.load() != L2NamedSnapshot{9, "ok"}) {
-            std::fprintf(stderr, "FAIL: L2 RenderMirror smoke tests failed\n");
+            std::fprintf(stderr, "FAIL: RenderMirror smoke tests failed\n");
             return 1;
         }
     }

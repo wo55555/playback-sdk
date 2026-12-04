@@ -19,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-// Playback SDK L2: declarative Schema<T> serialization, built-in Codec<T> specializations,
+// Playback SDK declarative Schema<T> serialization, built-in Codec<T> specializations,
 // and Lerp<T> / blend() sub-tick interpolation.
 namespace playback::sdk {
 

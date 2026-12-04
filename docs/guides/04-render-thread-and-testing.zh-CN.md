@@ -289,10 +289,10 @@ void runFullIntegrationUnitTests() {
 
 恭喜你完成全部 4 篇 Playback SDK 专题指南！接下来你可以直接参考仓库中的完整可编译示例与测试代码：
 
-- **高层 L2 综合示例**：[examples/high_level/main.cpp](../../examples/high_level/main.cpp) — 展示门控、`TimelineClock`、`observeSession()`、`Schema<T>`、`LocalVar`/`ActorVar`/`GlobalVar`/`Effect` 与 `RenderMirror<T>` 的完整协同。
-- **L2 单元测试套件**：[tests/l2_tests.cpp](../../tests/l2_tests.cpp) — 涵盖所有边界条件、并发 seqlock 压测与版本迁移测试。
-- **L1 逐步骤改造教程**：[分步教程（V1）](../tutorial.zh-CN.md)
-- **完整接入参考手册**：[接入指南](../integration.zh-CN.md)
+- **端到端声明式综合示例**：[examples/high_level/main.cpp](../../examples/high_level/main.cpp) — 展示门控、`TimelineClock`、`observeSession()`、`Schema<T>`、`LocalVar`/`ActorVar`/`GlobalVar`/`Effect` 与 `RenderMirror<T>` 的完整协同。
+- **声明式与运行时单元测试套件**：[tests/high_level_tests.cpp](../../tests/high_level_tests.cpp) — 涵盖所有边界条件、并发 seqlock 压测与版本迁移测试。
+- **核心通道接口逐步骤实战**：[分步教程](../tutorial.zh-CN.md)
+- **完整参考文档**：[集成指南](../integration.zh-CN.md) · [C ABI 参考](../abi.zh-CN.md)
 
 ---
 

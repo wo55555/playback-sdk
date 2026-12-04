@@ -11,7 +11,7 @@
 
 ## 按你的 Mod 类型选择接入路径
 
-根据你的 mod 行为，直接定位推荐的接入层与最低接入成本：
+根据你的 mod 行为，直接定位推荐的接入方式与最低接入成本：
 
 | 你的 Mod 类型 / 典型功能 | 推荐专题 | 核心 API | 接入成本 |
 | --- | --- | --- | --- |
@@ -25,37 +25,43 @@
 | **客户端主动发起的一次性特效**（不走网络包的粒子/音效） | [专题 3](03-sync-state-and-effects.zh-CN.md) | `Effect<T>` / `Effect<void>` | 声明式事件通道，录制回放合一 |
 | **渲染线程 / 后台线程读取同步状态** | [专题 4](04-render-thread-and-testing.zh-CN.md) | `RenderMirror<T>`（POD 无锁 seqlock） | 跨线程快照桥，零数据竞争 |
 | **脱离游戏做自动化回归测试** | [专题 4](04-render-thread-and-testing.zh-CN.md) | `testing::FakePlayback` | 纯进程内单测，覆盖全链路 |
-| **C 语言 / Rust / 其他 FFI 语言接入** | [C ABI 参考](../abi.zh-CN.md) | `PlaybackApiV1`、`playback_acquire_api` | 直接对接稳定 L0 C ABI |
+| **C 语言 / Rust / 其他 FFI 语言接入** | [C ABI 参考](../abi.zh-CN.md) | `PlaybackApiV1`、`playback_acquire_api` | 直接对接稳定 V1 C ABI |
 
 ---
 
-## 三层架构总览
+## SDK 组件结构
 
-Playback SDK 采用自底向上的三层分层设计；你可以按需只引入所需层级，也可以直接拷贝单个合并头文件开箱即用：
+Playback SDK 按职责划分为清晰的头文件组件，底层依托稳定 V1 C ABI。你可以直接引入单头文件分发包（`dist/playback_sdk.hpp`），或从 `include/playback/sdk/` 按需包含模块化头文件：
 
 ```text
 +-------------------------------------------------------------------------+
-|               单头文件分发包: dist/playback_sdk.hpp                      |
-|         （已合并 L0 + L1 + L2，单文件拖入工程即可编译，C++20）            |
+|  单头文件分发包（dist/playback_sdk.hpp）                                 |
+|  或模块化总入口（include/playback/sdk/sdk.hpp，C++20）                    |
 +-------------------------------------------------------------------------+
                                    │ 包含
 +-------------------------------------------------------------------------+
-|  L2 声明式高层 API  (include/playback/sdk/sdk.hpp)                       |
-|  ├── runtime.hpp : RunMode / 兼容门控 / TimelineClock / observeSession   |
-|  ├── schema.hpp  : Schema<T> / 内置 Codec<T> / Lerp<T> & blend()        |
-|  └── sync.hpp    : LocalVar / ActorVar / GlobalVar / Effect / RenderMirror|
+|  声明式同步与运行时工具（C++20，namespace playback::sdk）                 |
+|  ├── runtime.hpp : RunMode、兼容门控、TimelineClock、SessionTracker、    |
+|  │                 observeSession()、tick()                             |
+|  ├── schema.hpp  : Schema<T>、field()、内置 Codec<T>、Lerp<T>、blend()  |
+|  └── sync.hpp    : LocalVar<T>、ActorVar<T>、GlobalVar<T>、             |
+|                    Effect<T>、RenderMirror<T>                           |
 +-------------------------------------------------------------------------+
                                    │ 构建于
 +-------------------------------------------------------------------------+
-|  L1 核心 C++20 封装  (include/playback/sdk/playback.hpp)                 |
-|  State / StateChannel<T> / EventChannel<T> / Writer / Reader / Codec<T> |
-|  （需要完全掌控字节流编码、自定义采样窗口或底层记录标记时的逃生舱）       |
+|  核心通道接口（include/playback/sdk/playback.hpp）                        |
+|  ├── State、available()、state()、isRecording()、isReplaying()、         |
+|  │   isCatchingUp()、registerPendingChannels()                          |
+|  └── StateChannel<T>、EventChannel<T>、Codec<T>、Writer、Reader         |
 +-------------------------------------------------------------------------+
                                    │ 动态解析 (playback.dll / libplayback.so)
 +-------------------------------------------------------------------------+
-|  L0 稳定 C ABI  (include/playback/sdk/abi.h)                             |
-|  PlaybackApiV1 / PlaybackState / PlaybackChannelDesc / PlaybackRecord   |
-|  （跨编译器、跨语言 ABI 边界，支持前向/后向字段扩展）                     |
+|  稳定 V1 C ABI（include/playback/sdk/abi.h）                             |
+|  ├── PlaybackApiV1、PlaybackState、PlaybackChannelDesc、PlaybackRecord  |
+|  └── 跨编译器、跨语言 ABI 边界，支持前向/后向字段扩展                      |
++-------------------------------------------------------------------------+
+|  离线测试桩（include/playback/sdk/testing.hpp）                           |
+|  └── FakePlayback（纯进程内 RAII 模拟环境，无需启动游戏即可测试）          |
 +-------------------------------------------------------------------------+
 ```
 
@@ -77,10 +83,10 @@ Playback SDK 采用自底向上的三层分层设计；你可以按需只引入�
 
 ### 配套教程与完整参考
 
-- **从零改造手电筒 Mod（L1 逐步骤演进）**：[分步教程（V1）](../tutorial.zh-CN.md) — 对比 `step0` 到 `step5` 每一步的可运行 diff。
-- **完整接入参考与排障手册**：[接入指南](../integration.zh-CN.md) — 覆盖安装方式、通道命名规范、加载顺序、静态析构安全与高级配置。
-- **底层 C ABI 契约**：[C ABI 规范](../abi.zh-CN.md) — 面向 C / Rust / FFI 绑定作者或需要直调 `PlaybackApiV1` 的开发者。
-- **端到端高层示例与测试套件**：[examples/high_level/main.cpp](../../examples/high_level/main.cpp) 与 [tests/l2_tests.cpp](../../tests/l2_tests.cpp)。
+- **从零改造手电筒 Mod（核心通道接口实战）**：[分步教程](../tutorial.zh-CN.md) — 对比 `step0` 到 `step5` 每一步的可运行 diff。
+- **端到端声明式综合示例**：[examples/high_level/main.cpp](../../examples/high_level/main.cpp) — 组合兼容门控、`TimelineClock`、`Schema<T>`、`LocalVar<T>`、`Effect<T>` 与 `RenderMirror<T>` 的完整范例。
+- **声明式与运行时测试套件**：[tests/high_level_tests.cpp](../../tests/high_level_tests.cpp) — 覆盖全部声明式同步与运行时工具的 `FakePlayback` 单元测试。
+- **完整参考文档**：[集成指南](../integration.zh-CN.md) · [C ABI 参考](../abi.zh-CN.md)。
 
 ---
 

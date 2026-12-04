@@ -15,7 +15,7 @@ English | [简体中文](04-render-thread-and-testing.zh-CN.md)
 
 ## Overview: why you need `RenderMirror<T>`
 
-Many visual mods hook DirectX/OpenGL/bgfx or ImGui callbacks that execute on a **render thread** (not the Minecraft client thread). While L1/L2 read-only policy queries (`state()`, `runMode()`, `shouldRenderModHud()`, `allowsCameraControl()`, `viewActorId()`) and per-instance `TimelineClock` are thread-safe, **channels and sync variables are client-thread only**:
+Many visual mods hook DirectX/OpenGL/bgfx or ImGui callbacks that execute on a **render thread** (not the Minecraft client thread). While read-only policy queries (`state()`, `runMode()`, `shouldRenderModHud()`, `allowsCameraControl()`, `viewActorId()`) and per-instance `TimelineClock` are thread-safe, **channels and sync variables are client-thread only**:
 
 | API category | Thread safety | Notes |
 | --- | --- | --- |
@@ -289,9 +289,9 @@ void testExportAndCameraPolicies() {
 
 ## Reference examples & tests
 
-- **Complete L2 integration example:** [examples/high_level/main.cpp](../../examples/high_level/main.cpp)
-- **Full L2 test suite:** [tests/l2_tests.cpp](../../tests/l2_tests.cpp)
-- **Low-level V1 reference:** [Integration Guide (V1)](../integration.md) · [C ABI Reference](../abi.md)
+- **End-to-end declarative integration example:** [examples/high_level/main.cpp](../../examples/high_level/main.cpp)
+- **Full declarative & runtime test suite:** [tests/high_level_tests.cpp](../../tests/high_level_tests.cpp)
+- **Core Channel API & ABI references:** [Step-by-Step Tutorial](../tutorial.md) · [Integration Guide](../integration.md) · [C ABI Reference](../abi.md)
 
 ## What's next
 

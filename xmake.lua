@@ -19,13 +19,13 @@ target("playback-sdk-tests")
     add_defines('PLAYBACK_SDK_SOURCE_DIR="' .. path.unix(os.scriptdir()) .. '"')
     add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
 
-target("playback-sdk-l2-tests")
+target("playback-sdk-high-level-tests")
     set_kind("binary")
     set_default(true)
     set_languages("c++20")
     set_runtimes("MD")
     add_deps("playback-sdk")
-    add_files("tests/l2_tests.cpp")
+    add_files("tests/high_level_tests.cpp")
     add_cxflags("/utf-8", "/EHsc", "/W4", {tools = {"cl", "clang_cl"}})
 
 -- Verifies dist/playback_sdk.hpp compiles and runs standalone with no -I include.
