@@ -2,6 +2,7 @@ package("playback-sdk")
     set_kind("library", {headeronly = true})
     set_homepage("https://github.com/wo55555/playback-sdk")
     set_description("Header-only C++20 SDK and stable V1 C ABI for Playback mod data channels (Minecraft Bedrock replay mod).")
+    set_license("MIT")
 
     add_urls("https://github.com/wo55555/playback-sdk.git")
     add_versions("1.0.0-alpha.1", "v1.0.0-alpha.1")
@@ -46,13 +47,15 @@ package("playback-sdk")
                 playback::sdk::EventChannel<SampleEvent> eventCh("test:event", 1);
                 stateCh.ensureRegistered();
                 eventCh.ensureRegistered();
-                (void)stateCh.latest(0, 0);
+                (void)stateCh.latest(0);
+                (void)stateCh.latestAt(0, 0);
                 (void)playback::sdk::available();
             }
         ]]}, {configs = {languages = "c++20"}}))
 
         assert(package:check_cxxsnippets({test = [[
             #include <playback/sdk/sdk.hpp>
+            #include <tuple>
 
             struct SdkSampleState {
                 int32_t value = 0;
@@ -60,19 +63,17 @@ package("playback-sdk")
             };
 
             template <>
-            struct playback::sdk::Codec<SdkSampleState> {
-                static void write(playback::sdk::Writer& w, SdkSampleState const& v) { w.i32(v.value); }
-                static bool read(playback::sdk::Reader& r, SdkSampleState& out) {
-                    out.value = r.i32();
-                    return r.ok();
-                }
+            struct playback::sdk::Schema<SdkSampleState> {
+                static constexpr auto fields = std::tuple{
+                    playback::sdk::field(&SdkSampleState::value),
+                };
             };
 
             void testSdk() {
-                using SchemaCheck = playback::sdk::Schema<SdkSampleState>;
-                using LocalVarCheck = playback::sdk::LocalVar<SdkSampleState>;
-                using ClockCheck = playback::sdk::TimelineClock;
-                (void)sizeof(ClockCheck);
+                playback::sdk::LocalVar<SdkSampleState> localVar("test:local", 1);
+                playback::sdk::TimelineClock clock;
+                (void)localVar.resolve(0, SdkSampleState{});
+                (void)clock.advance(0.0f, 0.016f);
                 (void)playback::sdk::runMode();
             }
         ]]}, {configs = {languages = "c++20"}}))

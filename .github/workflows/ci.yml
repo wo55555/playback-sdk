@@ -51,3 +51,36 @@ jobs:
       - name: Tutorial steps
         shell: pwsh
         run: foreach ($step in 0..5) { xmake run tutorial-step$step; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+
+      - name: Verify xmake package
+        if: matrix.toolchain == 'msvc'
+        shell: pwsh
+        run: |
+          $repoPath = (Get-Location).Path -replace '\\', '/'
+          $pkgDir = Join-Path $env:RUNNER_TEMP "xmake-pkg-check"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+          @"
+          set_languages("c++20")
+          add_repositories("local-playback-sdk $repoPath")
+          add_requires("playback-sdk 1.0.0-alpha.1")
+
+          target("pkg-check")
+              set_kind("binary")
+              add_files("main.cpp")
+              add_packages("playback-sdk")
+          "@ | Set-Content -Path (Join-Path $pkgDir "xmake.lua") -Encoding utf8
+          @"
+          #include <playback/sdk/sdk.hpp>
+          int main() { return playback::sdk::available() ? 1 : 0; }
+          "@ | Set-Content -Path (Join-Path $pkgDir "main.cpp") -Encoding utf8
+          Push-Location $pkgDir
+          try {
+              xmake f -c -y -m release --toolchain=msvc
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              xmake -y
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              xmake run pkg-check
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+              Pop-Location
+          }
