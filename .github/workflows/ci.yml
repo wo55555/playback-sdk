@@ -22,7 +22,13 @@ jobs:
           xmake-version: latest
 
       - name: Configure
-        run: xmake f -y -m release --toolchain=${{ matrix.toolchain }}
+        shell: pwsh
+        run: |
+          if ("${{ matrix.toolchain }}" -eq "clang-cl") {
+            xmake f -y -m release --toolchain=clang-cl --cxflags=/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          } else {
+            xmake f -y -m release --toolchain=${{ matrix.toolchain }}
+          }
 
       - name: Build
         run: xmake -y
@@ -43,4 +49,5 @@ jobs:
         run: xmake run high-level-example
 
       - name: Tutorial steps
+        shell: pwsh
         run: foreach ($step in 0..5) { xmake run tutorial-step$step; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
